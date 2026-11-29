@@ -346,6 +346,8 @@ SSE 支持同源 Cookie 会话、`Last-Event-ID` 重放、可配置心跳和 Ngi
 
 后端测试文件与实现代码同目录，命名为 `*_test.go`；前端单元测试命名为 `*.test.ts`，端到端测试命名为 `*.spec.ts`。CI 还会执行 Go race detector、MySQL/Redis 集成测试、漏洞扫描、构建验证和部署脚本检查。
 
+n8n 测试汇总工作流、导入说明和脱敏测试摘要见 [`scripts/n8n/README.md`](./scripts/n8n/README.md)。工作流接收本地测试结果并校验汇总，不替代实际测试或 CI。
+
 ## 构建与发布
 
 ### 构建制品

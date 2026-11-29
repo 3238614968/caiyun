@@ -1,0 +1,139 @@
+{
+  "schema_version": 1,
+  "project": "移动云盘",
+  "run_id": "local-summary-2026-11-30",
+  "observed_at": "2026-11-30",
+  "commit": "5e55a763b5cff0d6d6f31d955e256d6091daaf3e",
+  "source_scope": "Local working tree based on this commit, including pre-existing uncommitted and untracked files; not a CI result for the committed tree.",
+  "runner": "Local Windows workspace; n8n validates and summarizes these results",
+  "checks": [
+    {
+      "id": "backend_unit",
+      "label": "Go unit tests (CGO disabled)",
+      "status": "passed",
+      "exit_code": 0,
+      "tests": {
+        "passed": 1474,
+        "failed": 0,
+        "skipped": 20,
+        "total": 1494,
+        "counting": "Go test result events, including parent tests and subtests",
+        "packages_passed": 35
+      }
+    },
+    {
+      "id": "backend_race",
+      "label": "Go race tests (CGO enabled, SQLite included)",
+      "status": "passed",
+      "exit_code": 0,
+      "tests": {
+        "passed": 1582,
+        "failed": 0,
+        "skipped": 21,
+        "total": 1603,
+        "counting": "Go test result events, including parent tests and subtests",
+        "packages_passed": 35
+      }
+    },
+    {
+      "id": "backend_vet",
+      "label": "Go vet (CGO enabled)",
+      "status": "passed",
+      "exit_code": 0
+    },
+    {
+      "id": "frontend_dependencies",
+      "label": "npm ci / dependency tree",
+      "status": "passed",
+      "exit_code": 0
+    },
+    {
+      "id": "frontend_unit",
+      "label": "Vitest",
+      "status": "passed",
+      "exit_code": 0,
+      "tests": {
+        "passed": 99,
+        "failed": 0,
+        "skipped": 0,
+        "total": 99
+      }
+    },
+    {
+      "id": "frontend_typecheck",
+      "label": "Vue / TypeScript typecheck",
+      "status": "passed",
+      "exit_code": 0
+    },
+    {
+      "id": "frontend_lint",
+      "label": "ESLint",
+      "status": "passed",
+      "exit_code": 0
+    },
+    {
+      "id": "frontend_build",
+      "label": "Vite production build",
+      "status": "passed",
+      "exit_code": 0
+    },
+    {
+      "id": "frontend_browser",
+      "label": "Playwright (mock API)",
+      "status": "passed",
+      "exit_code": 0,
+      "tests": {
+        "passed": 48,
+        "failed": 0,
+        "skipped": 0,
+        "total": 48,
+        "flaky": 0
+      }
+    },
+    {
+      "id": "contract_openapi",
+      "label": "openapi",
+      "status": "passed",
+      "exit_code": 0
+    },
+    {
+      "id": "contract_asyncapi",
+      "label": "asyncapi",
+      "status": "passed",
+      "exit_code": 0
+    },
+    {
+      "id": "contract_api_types",
+      "label": "api_types",
+      "status": "passed",
+      "exit_code": 0
+    },
+    {
+      "id": "contract_frontend_contract_usage",
+      "label": "frontend_contract_usage",
+      "status": "passed",
+      "exit_code": 0
+    }
+  ],
+  "limitations": [
+    {
+      "id": "real_stack",
+      "status": "blocked",
+      "reason": "The real MySQL/Redis/API/Worker integration stack was not exercised."
+    },
+    {
+      "id": "live_cloud_accounts",
+      "status": "skipped",
+      "reason": "Live-account tests require explicit opt-in and were not executed."
+    }
+  ],
+  "n8n_verification": {
+    "execution_status": "success",
+    "overall": "partial",
+    "automated_checks_passed": 13,
+    "automated_checks_total": 13,
+    "stored_report_matches_local": true,
+    "workflow_active": false,
+    "webhook_http_status": 404
+  }
+}

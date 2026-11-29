@@ -1,0 +1,83 @@
+{
+  "name": "移动云盘 · 项目测试汇总",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 120,
+    "saveDataSuccessExecution": "all",
+    "saveDataErrorExecution": "all"
+  },
+  "nodes": [
+    {
+      "name": "接收本机测试报告",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "caiyun-project-test-report",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "project-test-summary-1"
+    },
+    {
+      "name": "校验测试结果与覆盖范围",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        280,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const report = $input.first().json.body;\nif (!report || report.schema_version !== 1 || report.project !== '移动云盘') {\n  throw new Error('Unsupported project report');\n}\nconst required = [\n  'backend_unit', 'backend_race', 'backend_vet', 'frontend_dependencies',\n  'frontend_unit', 'frontend_typecheck', 'frontend_lint',\n  'frontend_build', 'frontend_browser',\n  'contract_openapi', 'contract_asyncapi', 'contract_api_types',\n  'contract_frontend_contract_usage',\n];\nif (!Array.isArray(report.checks) || !Array.isArray(report.limitations)) {\n  throw new Error('Missing checks or coverage limitations');\n}\nconst seen = new Set();\nfor (const check of report.checks) {\n  if (!required.includes(check.id) || seen.has(check.id)) {\n    throw new Error('Unknown or duplicate check');\n  }\n  seen.add(check.id);\n  if (!['passed', 'failed', 'blocked', 'skipped'].includes(check.status)) {\n    throw new Error('Invalid check status');\n  }\n  if (!Number.isInteger(check.exit_code) || (check.status === 'passed') !== (check.exit_code === 0)) {\n    throw new Error('Check status disagrees with process exit code');\n  }\n  if (check.tests) {\n    const counts = ['total', 'passed', 'failed', 'skipped'].map(key => check.tests[key]);\n    if (counts.some(value => !Number.isInteger(value) || value < 0) ||\n        counts[0] !== counts[1] + counts[2] + counts[3] ||\n        (check.status === 'passed' && (check.tests.failed !== 0 || check.tests.passed === 0))) {\n      throw new Error('Invalid or inconsistent test counts');\n    }\n  }\n}\nif (required.some(id => !seen.has(id))) throw new Error('Required check is missing');\nconst failed = report.checks.filter(check => check.status === 'failed');\nconst incomplete = report.checks.filter(check => ['blocked', 'skipped'].includes(check.status));\nconst overall = failed.length ? 'failed' : incomplete.length || report.limitations.length ? 'partial' : 'passed';\nreturn [{ json: {\n  project: report.project,\n  run_id: report.run_id,\n  observed_at: report.observed_at,\n  execution_id: $execution.id,\n  overall,\n  automated_checks_passed: report.checks.filter(check => check.status === 'passed').length,\n  automated_checks_total: required.length,\n  source_scope: report.source_scope,\n  runner: report.runner,\n  checks: report.checks,\n  limitations: report.limitations,\n} }];\n"
+      },
+      "id": "project-test-summary-2"
+    },
+    {
+      "name": "返回测试汇总",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        560,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": "={{ $json.overall === \"failed\" ? 422 : 200 }}"
+        }
+      },
+      "id": "project-test-summary-3"
+    }
+  ],
+  "connections": {
+    "接收本机测试报告": {
+      "main": [
+        [
+          {
+            "node": "校验测试结果与覆盖范围",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "校验测试结果与覆盖范围": {
+      "main": [
+        [
+          {
+            "node": "返回测试汇总",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
