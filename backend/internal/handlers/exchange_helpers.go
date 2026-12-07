@@ -80,14 +80,45 @@ func parseOptionalIntQuery(raw string) (int, bool) {
 	return value, err == nil
 }
 
-// Historical advanced options are accepted but ignored; selected daily slots
-// remain authoritative even when an old client sends a Cron or holiday rule.
-func normalizeExchangeScheduleExtras(restockTimesValue any, _, _ string, _, _ any) (string, string, string, string, string, error) {
+// normalizeExchangeScheduleExtras keeps the supported calendar policy and date
+// overrides while continuing to ignore the removed custom Cron field.
+func normalizeExchangeScheduleExtras(restockTimesValue any, _ string, calendarPolicy string, holidayDatesValue, workdayDatesValue any) (string, string, string, string, string, error) {
 	restockTimes, err := normalizeTimeList(restockTimesValue)
 	if err != nil {
 		return "", "", "", "", "", fmt.Errorf("抢兑时间点%s", err.Error())
 	}
-	return restockTimes, "", "all", "", "", nil
+	policy := strings.ToLower(strings.TrimSpace(calendarPolicy))
+	if policy == "" {
+		policy = "all"
+	}
+	if policy != "all" && policy != "workday" && policy != "holiday" {
+		return "", "", "", "", "", fmt.Errorf("日历策略仅支持 all、workday 或 holiday")
+	}
+	holidayDates, err := normalizeDateList(holidayDatesValue)
+	if err != nil {
+		return "", "", "", "", "", fmt.Errorf("节假日日期%s", err.Error())
+	}
+	workdayDates, err := normalizeDateList(workdayDatesValue)
+	if err != nil {
+		return "", "", "", "", "", fmt.Errorf("调休工作日日期%s", err.Error())
+	}
+	return restockTimes, "", policy, holidayDates, workdayDates, nil
+}
+
+func normalizeDateList(value any) (string, error) {
+	items := normalizeLooseStringList(value)
+	if len(items) > maxExchangeScheduleListItems {
+		return "", fmt.Errorf("数量不能超过 %d 项", maxExchangeScheduleListItems)
+	}
+	result := make([]string, 0, len(items))
+	for _, item := range items {
+		parsed, err := time.Parse("2006-01-02", item)
+		if err != nil {
+			return "", fmt.Errorf("格式错误，应为 YYYY-MM-DD")
+		}
+		result = append(result, parsed.Format("2006-01-02"))
+	}
+	return strings.Join(uniqueStrings(result), ","), nil
 }
 
 func normalizeTimeList(value any) (string, error) {
