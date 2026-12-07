@@ -6,36 +6,53 @@ import (
 	"time"
 )
 
-func TestDailyExchangeIgnoresLegacyRecurrenceAndCalendar(t *testing.T) {
-	weekday, day := 5, 31
-	for _, cycle := range []string{"weekly", "monthly", "once"} {
-		task := &models.ExchangeTask{
-			RestockTimes: "10:00,16:00,23:51", RestockCycle: cycle,
-			RestockWeekday: &weekday, RestockDayOfMonth: &day,
-			CustomCron: "invalid legacy cron", CalendarPolicy: "workday",
-			HolidayDates: "2026-10-01", WorkdayDates: "invalid",
-			AttemptedCount: 20,
-		}
-		for i := 0; i < 7; i++ {
-			now := time.Date(2026, 10, 1+i, 10, 0, 0, 0, time.UTC)
-			for _, hour := range []int{10, 16} {
-				slot := time.Date(now.Year(), now.Month(), now.Day(), hour, 0, 0, 0, now.Location())
-				if ok, reason := ShouldRunExchangeTaskAtWithCalendar(task, slot, func(time.Time) (bool, bool) {
-					t.Fatal("daily exchange queried holiday table")
-					return true, true
-				}); !ok {
-					t.Fatalf("cycle=%s slot=%s rejected: %s", cycle, slot, reason)
-				}
-			}
-			if ok, _ := ShouldRunExchangeTaskAt(task, now.Add(time.Minute)); ok {
-				t.Fatal("unselected time was executed")
-			}
-		}
+func TestDailyExchangeHonorsCalendarPolicy(t *testing.T) {
+	holiday := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
+	workday := &models.ExchangeTask{RestockTimes: "10:00", CalendarPolicy: "workday"}
+	if ok, reason := ShouldRunExchangeTaskAtWithCalendar(workday, holiday, func(time.Time) (bool, bool) {
+		return true, true
+	}); ok || reason == "" {
+		t.Fatalf("workday task ran on holiday: %v %q", ok, reason)
+	}
+	holidayTask := &models.ExchangeTask{RestockTimes: "10:00", CalendarPolicy: "holiday"}
+	if ok, reason := ShouldRunExchangeTaskAtWithCalendar(holidayTask, holiday, func(time.Time) (bool, bool) {
+		return true, true
+	}); !ok || reason != "" {
+		t.Fatalf("holiday task did not run: %v %q", ok, reason)
+	}
+	if ok, reason := ShouldRunExchangeTaskAtWithCalendar(&models.ExchangeTask{RestockTimes: "10:00", CalendarPolicy: "all"}, holiday, func(time.Time) (bool, bool) {
+		t.Fatal("all policy queried calendar")
+		return true, true
+	}); !ok || reason != "" {
+		t.Fatalf("all policy was restricted: %v %q", ok, reason)
+	}
+}
+
+func TestDailyExchangeUsesTaskDateOverrides(t *testing.T) {
+	day := time.Date(2026, 10, 4, 10, 0, 0, 0, time.UTC) // Sunday
+	task := &models.ExchangeTask{
+		RestockTimes: "10:00", CalendarPolicy: "workday",
+		WorkdayDates: "2026-10-04",
+	}
+	if ok, reason := ShouldRunExchangeTaskAtWithCalendar(task, day, nil); !ok || reason != "" {
+		t.Fatalf("explicit workday override was skipped: %v %q", ok, reason)
+	}
+}
+
+func TestDailyNextRunSkipsCalendarBlockedDates(t *testing.T) {
+	task := &models.ExchangeTask{RestockTimes: "00:00,10:00", CalendarPolicy: "workday"}
+	from := time.Date(2026, 10, 2, 11, 0, 0, 0, time.UTC) // Friday
+	next := CalculateExchangeTaskNextRunWithCalendar(task, from, func(day time.Time) (bool, bool) {
+		return day.Weekday() == time.Saturday || day.Weekday() == time.Sunday, true
+	})
+	want := time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC) // Monday
+	if next == nil || !next.Equal(want) {
+		t.Fatalf("next run = %v, want %s", next, want.Format(time.RFC3339))
 	}
 }
 
 func TestDailyNextRunUsesNextSelectedSlotIncludingMidnight(t *testing.T) {
-	task := &models.ExchangeTask{RestockTimes: "16:00,00:00,10:00", CustomCron: "30 9 * * 5", CalendarPolicy: "holiday", RestockCycle: "monthly"}
+	task := &models.ExchangeTask{RestockTimes: "16:00,00:00,10:00", CalendarPolicy: "all", CustomCron: "30 9 * * 5", RestockCycle: "monthly"}
 	for _, tc := range []struct{ from, want string }{
 		{"2026-10-01T09:59:00Z", "2026-10-01T10:00:00Z"},
 		{"2026-10-01T10:00:01Z", "2026-10-01T16:00:00Z"},
