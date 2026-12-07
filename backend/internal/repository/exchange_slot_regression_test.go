@@ -22,10 +22,9 @@ func TestWarmupDecisionUsesRequestedMinuteAndIgnoresUnrelatedTasks(t *testing.T)
 	}
 	task.CalendarPolicy = "workday"
 	if ok, reason := exchangeTaskSlotDecision(task, slot, func(time.Time) (bool, bool) {
-		t.Fatal("daily scheduling queried the holiday database")
 		return true, true
-	}); !ok || reason != "" {
-		t.Fatal("obsolete calendar settings restricted daily exchange")
+	}); ok || reason == "" {
+		t.Fatal("workday policy ran on a holiday")
 	}
 }
 
