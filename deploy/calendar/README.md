@@ -11,7 +11,7 @@
 导入方式：
 
 ```bash
-DB_HOST=127.0.0.1 DB_PORT=3306 DB_USER=caiyun_app DB_PASSWORD='***' DB_NAME=caiyun \\
+DB_HOST=127.0.0.1 DB_PORT=3306 DB_USER=caiyun_app DB_PASSWORD='***' DB_NAME=caiyun \
   bash scripts/import-calendar.sh deploy/calendar/zh-cn-2026.csv
 ```
 
