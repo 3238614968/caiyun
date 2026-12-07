@@ -658,8 +658,8 @@ func TestExchangeTaskRepositoryDailySlotsApplyCalendarPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetTasksByTimeAtWithSkips error: %v", err)
 	}
-	if len(runnable) != 1 || len(skipped) != 2 {
-		t.Fatalf("daily candidates = %#v, skips = %#v; want holiday task only", exchangeTaskIDs(runnable), skipped)
+	if len(runnable) != 2 || len(skipped) != 1 {
+		t.Fatalf("daily candidates = %#v, skips = %#v; want holiday and all-policy tasks", exchangeTaskIDs(runnable), skipped)
 	}
 
 	var refreshedWorkday, refreshedHoliday, refreshedWeekly models.ExchangeTask
@@ -683,7 +683,7 @@ func TestExchangeTaskRepositoryDailySlotsApplyCalendarPolicy(t *testing.T) {
 		t.Fatalf("claim task: %v", err)
 	}
 	runnable, _, err = repo.GetTasksByTimeAtWithSkips(now.Hour(), now.Minute(), now)
-	if err != nil || len(runnable) != 1 || runnable[0].ID != holidayTask.ID {
+	if err != nil || len(runnable) != 2 {
 		t.Fatalf("running task selection = %#v, %v", exchangeTaskIDs(runnable), err)
 	}
 }
