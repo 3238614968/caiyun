@@ -624,7 +624,7 @@ func TestExchangeTaskRepositoryGetByUserIDWithFilterSupportsKeywordCloudAndActiv
 	})
 }
 
-func TestExchangeTaskRepositoryDailySlotsClearLegacyCalendarReasons(t *testing.T) {
+func TestExchangeTaskRepositoryDailySlotsApplyCalendarPolicy(t *testing.T) {
 	db := newRepositoryTestDB(t,
 		&models.User{},
 		&models.Account{},
@@ -658,8 +658,8 @@ func TestExchangeTaskRepositoryDailySlotsClearLegacyCalendarReasons(t *testing.T
 	if err != nil {
 		t.Fatalf("GetTasksByTimeAtWithSkips error: %v", err)
 	}
-	if len(runnable) != 3 || len(skipped) != 0 {
-		t.Fatalf("daily candidates = %#v, skips = %#v; want all three tasks", exchangeTaskIDs(runnable), skipped)
+	if len(runnable) != 1 || len(skipped) != 2 {
+		t.Fatalf("daily candidates = %#v, skips = %#v; want holiday task only", exchangeTaskIDs(runnable), skipped)
 	}
 
 	var refreshedWorkday, refreshedHoliday, refreshedWeekly models.ExchangeTask
@@ -675,20 +675,20 @@ func TestExchangeTaskRepositoryDailySlotsClearLegacyCalendarReasons(t *testing.T
 	if refreshedHoliday.SkipReason != "" {
 		t.Fatalf("holiday task skip_reason = %q, want empty after runnable", refreshedHoliday.SkipReason)
 	}
-	if refreshedWorkday.SkipReason != "" || refreshedWeekly.SkipReason != "" {
-		t.Fatalf("obsolete skip reasons remain: %q %q", refreshedWorkday.SkipReason, refreshedWeekly.SkipReason)
+	if refreshedWorkday.SkipReason == "" || refreshedWeekly.SkipReason != "" {
+		t.Fatalf("calendar skip reasons = %q %q; want workday skip and weekly runnable", refreshedWorkday.SkipReason, refreshedWeekly.SkipReason)
 	}
 	claimed, _, err := repo.TryMarkRunning(workdayTask.ID)
 	if err != nil || !claimed {
 		t.Fatalf("claim task: %v", err)
 	}
 	runnable, _, err = repo.GetTasksByTimeAtWithSkips(now.Hour(), now.Minute(), now)
-	if err != nil || len(runnable) != 2 {
-		t.Fatalf("running task was selected again: %#v, %v", exchangeTaskIDs(runnable), err)
+	if err != nil || len(runnable) != 1 || runnable[0].ID != holidayTask.ID {
+		t.Fatalf("running task selection = %#v, %v", exchangeTaskIDs(runnable), err)
 	}
 }
 
-func TestExchangeTaskRepositoryCalculateNextRunIgnoresCalendarOverride(t *testing.T) {
+func TestExchangeTaskRepositoryCalculateNextRunSkipsCalendarOverride(t *testing.T) {
 	db := newRepositoryTestDB(t,
 		&models.CalendarDate{},
 		&models.ExchangeAccount{},
@@ -716,7 +716,7 @@ func TestExchangeTaskRepositoryCalculateNextRunIgnoresCalendarOverride(t *testin
 	if next == nil {
 		t.Fatalf("CalculateNextRun returned nil")
 	}
-	want := time.Date(from.Year(), from.Month(), from.Day(), 10, 0, 0, 0, from.Location())
+	want := time.Date(from.Year(), from.Month(), from.Day()+2, 10, 0, 0, 0, from.Location())
 	if !next.Equal(want) {
 		t.Fatalf("next run = %s, want %s", next.Format(time.RFC3339), want.Format(time.RFC3339))
 	}
