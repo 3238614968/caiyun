@@ -42,8 +42,19 @@ func (r *ExchangeTaskRepository) GetTasksByTimeAtWithSkips(hour, minute int, now
 
 	runnable := make([]*models.ExchangeTask, 0, len(tasks))
 	skipped := make([]ExchangeTaskScheduleSkip, 0)
+	// All tasks in one slot share the same calendar date. Cache the DB lookup
+	// lazily so all-policy tasks avoid a query and policy tasks issue at most one.
+	calendarLoaded := false
+	calendarHoliday, calendarFound := false, false
+	lookupCalendar := func(day time.Time) (bool, bool) {
+		if !calendarLoaded {
+			calendarHoliday, calendarFound = r.lookupCalendarHoliday(day)
+			calendarLoaded = true
+		}
+		return calendarHoliday, calendarFound
+	}
 	for _, task := range tasks {
-		ok, reason := exchangeTaskSlotDecision(task, slot, r.lookupCalendarHoliday)
+		ok, reason := exchangeTaskSlotDecision(task, slot, lookupCalendar)
 		if !ok && reason == "" {
 			continue
 		}

@@ -12,8 +12,8 @@ func TestTaskCreationKeepsDailySlotsWhenLegacyCronIsPresent(t *testing.T) {
 		CustomCron: "30 9 * * 5", RestockCycle: "weekly", RestockWeekday: &day,
 		RestockDayOfMonth: &day, CalendarPolicy: "holiday", HolidayDates: "invalid", WorkdayDates: "invalid",
 	}.withDefaults()
-	if options.RestockTimes != "10:00:00,16:00:00" || options.CustomCron != "" || options.RestockCycle != "daily" || options.CalendarPolicy != "all" || options.RestockWeekday != nil || options.RestockDayOfMonth != nil || options.HolidayDates != "" || options.WorkdayDates != "" {
-		t.Fatalf("selected slots overridden or daily defaults not applied: %+v", options)
+	if options.RestockTimes != "10:00:00,16:00:00" || options.CustomCron != "" || options.RestockCycle != "daily" || options.CalendarPolicy != "holiday" || options.RestockWeekday != nil || options.RestockDayOfMonth != nil || options.HolidayDates != "" || options.WorkdayDates != "" {
+		t.Fatalf("selected slots or calendar defaults not applied: %+v", options)
 	}
 }
 

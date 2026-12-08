@@ -54,15 +54,15 @@ func (options ExchangeTaskCreateOptions) withDefaults() ExchangeTaskCreateOption
 	if options.MaxAttempts <= 0 {
 		options.MaxAttempts = 1
 	}
-	// New and legacy callers use daily time slots; obsolete recurrence options
-	// must not erase or override the explicitly selected exchange times.
+	// New and legacy callers use daily time slots; recurrence and Cron remain
+	// ignored, while the supported calendar policy is preserved.
 	options.RestockCycle = "daily"
 	options.RestockWeekday = nil
 	options.RestockDayOfMonth = nil
 	options.CustomCron = ""
-	options.CalendarPolicy = "all"
-	options.HolidayDates = ""
-	options.WorkdayDates = ""
+	options.CalendarPolicy = normalizeCalendarPolicy(options.CalendarPolicy)
+	options.HolidayDates = normalizeCalendarDates(options.HolidayDates)
+	options.WorkdayDates = normalizeCalendarDates(options.WorkdayDates)
 	options.ScheduledExchangeTime = strings.TrimSpace(options.ScheduledExchangeTime)
 	options.RestockTimes = strings.TrimSpace(options.RestockTimes)
 	if options.ScheduledExchangeTime != "" && len(strings.FieldsFunc(options.RestockTimes, func(r rune) bool { return r == ',' || r == '，' || r == ';' || r == '；' || r == '\n' })) <= 1 {
@@ -72,6 +72,40 @@ func (options ExchangeTaskCreateOptions) withDefaults() ExchangeTaskCreateOption
 		}
 	}
 	return options
+}
+
+func normalizeCalendarPolicy(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "workday":
+		return "workday"
+	case "holiday":
+		return "holiday"
+	default:
+		return "all"
+	}
+}
+
+func normalizeCalendarDates(raw string) string {
+	values := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == '，' || r == ';' || r == '；' || r == '\n' || r == '\r' || r == '\t'
+	})
+	seen := make(map[string]struct{}, len(values))
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, err := time.Parse("2006-01-02", value); err != nil {
+			continue
+		}
+		if _, exists := seen[value]; exists {
+			continue
+		}
+		seen[value] = struct{}{}
+		result = append(result, value)
+	}
+	return strings.Join(result, ",")
 }
 
 // CreateExchangeTaskByAccountID 使用云盘账号创建抢兑任务。
