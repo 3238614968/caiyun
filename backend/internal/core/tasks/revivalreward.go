@@ -48,7 +48,7 @@ func (t *RevivalRewardTask) Run() error {
 	}
 
 	msg := firstNonEmpty(strings.TrimSpace(resp.Msg), strings.TrimSpace(resp.Message))
-	if resp.IsSuccess() {
+	if responseCodeIs(resp, 0) {
 		if msg == "" {
 			msg = "复活卡奖励领取成功"
 		}
