@@ -261,14 +261,14 @@ func (t *TaskListTask) tryBackupForTaskExpansion() error {
 // runAutomaticTasks 自动执行通用 clickTask 任务
 func (t *TaskListTask) runAutomaticTasks() error {
 	items, err := t.fetchAllTaskItems()
+	var actionErrors []error
 	if err != nil {
-		t.logger.Error("获取任务列表失败", err)
-		return err
+		t.logger.Error("部分任务列表查询失败，继续处理已确认的任务", err)
+		actionErrors = append(actionErrors, err)
 	}
 
 	skipIDs := t.loadSkipTaskIDs()
 	sharedUploadProcessed := false
-	var actionErrors []error
 	for _, item := range items {
 		task := item.Task
 
@@ -325,12 +325,14 @@ func (t *TaskListTask) runAutomaticTasks() error {
 // receiveCompletedTaskRewards 领取已完成未领取的任务奖励（status=1）
 func (t *TaskListTask) receiveCompletedTaskRewards() error {
 	items, err := t.fetchAllTaskItems()
-	if err != nil {
-		t.logger.Debug("刷新任务列表失败，跳过自动领奖", err)
-		return err
-	}
-
 	var claimErrors []error
+	if err != nil {
+		t.logger.Debug("部分任务列表查询失败，继续领取已确认的奖励", err)
+		if len(items) == 0 {
+			return err
+		}
+		claimErrors = append(claimErrors, err)
+	}
 	for _, item := range items {
 		task := item.Task
 		// ★ 第 77 轮：V3 的 1003/1021 领奖位走 receiveTask（bundle 原文：
@@ -412,10 +414,7 @@ func taskHasClaimableReward(task api.Task) bool {
 func (t *TaskListTask) checkIncompleteTasks() error {
 	items, err := t.fetchAllTaskItems()
 	if err != nil {
-		t.logger.Error("获取任务列表失败:", err)
-		t.pending = true
-		t.message = "最终任务状态查询失败，不能确认完成"
-		return err
+		t.logger.Error("部分任务状态查询失败:", err)
 	}
 
 	skipIDs := t.loadSkipTaskIDs()
@@ -451,7 +450,7 @@ func (t *TaskListTask) checkIncompleteTasks() error {
 		t.logger.Warn(fmt.Sprintf("服务端仍显示待完成：%s：%s(%d)，可能需要继续等待、账号资格或 App 内操作", groupName, taskName, task.ID))
 		unfinished = append(unfinished, fmt.Sprintf("%s（步骤%d，进度%d）", taskListLabel(item), task.CurrStep, task.Process))
 	}
-	t.pending = len(unfinished) > 0 || len(unclaimed) > 0
+	t.pending = err != nil || len(unfinished) > 0 || len(unclaimed) > 0
 	t.message = fmt.Sprintf("服务端已完成%d项", finished)
 	if len(today) > 0 {
 		t.message += "；今日已完成，继续按日累计：" + strings.Join(today, "、")
@@ -465,7 +464,10 @@ func (t *TaskListTask) checkIncompleteTasks() error {
 	if skipped > 0 {
 		t.message += fmt.Sprintf("；按配置或服务端禁用跳过%d项", skipped)
 	}
-	return nil
+	if err != nil {
+		t.message += "；部分任务状态查询失败，不能确认完成：" + err.Error()
+	}
+	return err
 }
 
 // handleSpecialTask executes tasks that require a real cloud, AI or sharing action.
@@ -853,6 +855,7 @@ func (t *TaskListTask) selectShareTargetFile() (string, string, error) {
 func (t *TaskListTask) fetchAllTaskItems() ([]taskListItem, error) {
 	marketNames := []string{"sign_in_3", "newsign_139mail"}
 	items := make([]taskListItem, 0, 64)
+	var queryErrors []error
 	seen := make(map[string]int)
 	addTask := func(marketName, group string, task api.Task) {
 		if group == "" {
@@ -886,13 +889,15 @@ func (t *TaskListTask) fetchAllTaskItems() ([]taskListItem, error) {
 			if !t.gp && marketName == "sign_in_3" {
 				temporary, err := t.api.GetTaskListV2("beiyong1")
 				if err != nil {
-					return nil, fmt.Errorf("获取临时任务列表失败: %w", err)
-				}
-				if temporary == nil || temporary.Code != 0 {
-					return nil, fmt.Errorf("获取临时任务列表返回异常")
-				}
-				for _, task := range temporary.Result["beiyong1"] {
-					addTask(marketName, "beiyong1", task)
+					queryErrors = append(queryErrors, fmt.Errorf("获取临时任务列表失败(beiyong1): %w", err))
+				} else if temporary == nil {
+					queryErrors = append(queryErrors, fmt.Errorf("获取临时任务列表返回空响应(beiyong1)"))
+				} else if temporary.Code != 0 {
+					queryErrors = append(queryErrors, fmt.Errorf("获取临时任务列表失败(beiyong1): code=%d, msg=%s", temporary.Code, temporary.MessageText()))
+				} else {
+					for _, task := range temporary.Result["beiyong1"] {
+						addTask(marketName, "beiyong1", task)
+					}
 				}
 			}
 			continue
@@ -906,13 +911,16 @@ func (t *TaskListTask) fetchAllTaskItems() ([]taskListItem, error) {
 			for _, group := range taskListV2Groups {
 				taskList, err := t.api.GetTaskListV2(group)
 				if err != nil {
-					return nil, fmt.Errorf("获取新版任务列表失败(%s): %w", group, err)
+					queryErrors = append(queryErrors, fmt.Errorf("获取新版任务列表失败(%s): %w", group, err))
+					continue
 				}
 				if taskList == nil {
+					queryErrors = append(queryErrors, fmt.Errorf("获取新版任务列表返回空响应(%s)", group))
 					continue
 				}
 				if taskList.Code != 0 {
-					return nil, fmt.Errorf("获取新版任务列表失败(%s): %s", group, taskList.MessageText())
+					queryErrors = append(queryErrors, fmt.Errorf("获取新版任务列表失败(%s): code=%d, msg=%s", group, taskList.Code, taskList.MessageText()))
+					continue
 				}
 
 				for _, task := range taskList.Result[group] {
@@ -967,7 +975,8 @@ func (t *TaskListTask) fetchAllTaskItems() ([]taskListItem, error) {
 		return items[i].Task.ID < items[j].Task.ID
 	})
 
-	return items, nil
+	// Partial results are usable, but callers must retain the coverage error.
+	return items, errors.Join(queryErrors...)
 }
 
 // loadSkipTaskIDs 从环境变量读取跳过任务列表（格式：1,2,3）

@@ -3,9 +3,11 @@ package tasks
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
+	"caiyun/internal/core/api"
 	"caiyun/internal/core/http"
 	"caiyun/internal/core/logger"
 	"caiyun/internal/core/utils"
@@ -56,15 +58,16 @@ func (t *CloudBattleTask) RunWithGameTime(gameTime int) error {
 	t.printInfo(info)
 
 	// 第三步：执行游戏（根据今日剩余次数）
-	curr := info.Info.Curr
-	if curr <= 0 {
+	curr := int64(*info.Info.Curr)
+	if curr == 0 {
 		t.logger.Info("今日已完成")
 		return nil
 	}
 
-	for i := 0; i < curr; i++ {
+	for i := int64(0); i < curr; i++ {
 		if err := t.playGame(gameTime); err != nil {
 			t.logger.Error("游戏失败", err)
+			return fmt.Errorf("云朵大作战第%d局失败: %w", i+1, err)
 		}
 	}
 
@@ -191,35 +194,74 @@ func (t *CloudBattleTask) tyrzLogin(ssoToken string) (string, error) {
 	}
 
 	var result struct {
-		Code    int    `json:"code"`
-		Message string `json:"msg"`
-		Result  struct {
-			Token string `json:"token"`
-		} `json:"result"`
+		Token string `json:"token"`
 	}
-	if err := json.Unmarshal([]byte(responseBody), &result); err != nil {
-		return "", fmt.Errorf("解析响应失败: %w", err)
+	if err := decodeCloudBattleResponse(responseBody, &result); err != nil {
+		return "", fmt.Errorf("登录云朵大作战失败: %w", err)
 	}
-
-	if result.Code != 0 {
-		return "", fmt.Errorf("登录云朵大作战失败: code=%d, msg=%s", result.Code, result.Message)
+	if strings.TrimSpace(result.Token) == "" {
+		return "", fmt.Errorf("登录云朵大作战失败: 缺少 token")
 	}
 
-	return result.Result.Token, nil
+	return result.Token, nil
+}
+
+// cloudBattleInt accepts integer counters encoded as either JSON numbers or strings.
+// Invalid, fractional and null counters must not be mistaken for zero remaining games.
+type cloudBattleInt int64
+
+func (value *cloudBattleInt) UnmarshalJSON(raw []byte) error {
+	var number json.Number
+	if err := json.Unmarshal(raw, &number); err != nil {
+		return err
+	}
+	n, err := strconv.ParseInt(number.String(), 10, 64)
+	if err != nil {
+		return fmt.Errorf("云朵大作战计数无效: %w", err)
+	}
+	*value = cloudBattleInt(n)
+	return nil
+}
+
+// decodeCloudBattleResponse retains upstream business errors instead of hiding them
+// behind a string-to-int decoding failure. Only an explicit zero code confirms success.
+func decodeCloudBattleResponse(body string, result interface{}) error {
+	var response struct {
+		Code    interface{}     `json:"code"`
+		Msg     string          `json:"msg"`
+		Message string          `json:"message"`
+		Result  json.RawMessage `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(body), &response); err != nil {
+		return fmt.Errorf("解析响应失败: %w", err)
+	}
+	if !responseCodeIs(&api.CaiyunResponse{Code: response.Code}, 0) {
+		return fmt.Errorf("code=%v, msg=%s", response.Code, firstNonEmpty(response.Msg, response.Message, "unknown error"))
+	}
+	if result == nil {
+		return nil
+	}
+	if len(response.Result) == 0 || string(response.Result) == "null" {
+		return fmt.Errorf("响应缺少 result")
+	}
+	if err := json.Unmarshal(response.Result, result); err != nil {
+		return fmt.Errorf("解析 result 失败: %w", err)
+	}
+	return nil
 }
 
 // Hecheng1TInfo 云朵大作战信息
 type Hecheng1TInfo struct {
-	Info struct {
-		Invite   int   `json:"invite"`
-		Exchange int   `json:"exchange"`
-		Succ     int   `json:"succ"`
-		LastSucc int64 `json:"lastSucc"`
-		Curr     int   `json:"curr"`
+	Info *struct {
+		Invite   cloudBattleInt  `json:"invite"`
+		Exchange cloudBattleInt  `json:"exchange"`
+		Succ     cloudBattleInt  `json:"succ"`
+		LastSucc cloudBattleInt  `json:"lastSucc"`
+		Curr     *cloudBattleInt `json:"curr"`
 	} `json:"info"`
 	History []struct {
-		Count int `json:"count"`
-		Rank  int `json:"rank"`
+		Count cloudBattleInt `json:"count"`
+		Rank  cloudBattleInt `json:"rank"`
 	} `json:"history"`
 }
 
@@ -240,20 +282,15 @@ func (t *CloudBattleTask) getHecheng1T() (*Hecheng1TInfo, error) {
 		return nil, fmt.Errorf("读取响应失败: %w", err)
 	}
 
-	var result struct {
-		Code    int           `json:"code"`
-		Message string        `json:"msg"`
-		Result  Hecheng1TInfo `json:"result"`
+	var result Hecheng1TInfo
+	if err := decodeCloudBattleResponse(responseBody, &result); err != nil {
+		return nil, fmt.Errorf("获取云朵大作战信息失败: %w", err)
 	}
-	if err := json.Unmarshal([]byte(responseBody), &result); err != nil {
-		return nil, fmt.Errorf("解析响应失败: %w", err)
-	}
-
-	if result.Code != 0 {
-		return nil, fmt.Errorf("获取云朵大作战信息失败: code=%d, msg=%s", result.Code, result.Message)
+	if result.Info == nil || result.Info.Curr == nil || *result.Info.Curr < 0 {
+		return nil, fmt.Errorf("获取云朵大作战信息失败: 缺少或无效的今日剩余次数")
 	}
 
-	return &result.Result, nil
+	return &result, nil
 }
 
 // printInfo 打印云朵大作战信息
@@ -262,7 +299,7 @@ func (t *CloudBattleTask) printInfo(info *Hecheng1TInfo) {
 		t.logger.Debug("本月排名", info.History[0].Rank)
 		t.logger.Debug("本月成功次数", info.History[0].Count)
 	}
-	t.logger.Debug("今日剩余次数", info.Info.Curr)
+	t.logger.Debug("今日剩余次数", *info.Info.Curr)
 	t.logger.Debug("今日可兑换次数", info.Info.Exchange)
 	t.logger.Debug("今日可被邀请次数", info.Info.Invite)
 }
@@ -375,16 +412,8 @@ func (t *CloudBattleTask) beinviteHecheng1T(serverTime int64) error {
 		return fmt.Errorf("读取响应失败: %w", err)
 	}
 
-	var result struct {
-		Code    int    `json:"code"`
-		Message string `json:"msg"`
-	}
-	if err := json.Unmarshal([]byte(responseBody), &result); err != nil {
-		return fmt.Errorf("解析响应失败: %w", err)
-	}
-
-	if result.Code != 0 {
-		return fmt.Errorf("开始游戏失败: code=%d, msg=%s", result.Code, result.Message)
+	if err := decodeCloudBattleResponse(responseBody, nil); err != nil {
+		return fmt.Errorf("开始游戏失败: %w", err)
 	}
 
 	return nil
@@ -414,16 +443,8 @@ func (t *CloudBattleTask) finishHecheng1T(serverTime int64) error {
 		return fmt.Errorf("读取响应失败: %w", err)
 	}
 
-	var result struct {
-		Code    int    `json:"code"`
-		Message string `json:"msg"`
-	}
-	if err := json.Unmarshal([]byte(responseBody), &result); err != nil {
-		return fmt.Errorf("解析响应失败: %w", err)
-	}
-
-	if result.Code != 0 {
-		return fmt.Errorf("结束游戏失败: code=%d, msg=%s", result.Code, result.Message)
+	if err := decodeCloudBattleResponse(responseBody, nil); err != nil {
+		return fmt.Errorf("结束游戏失败: %w", err)
 	}
 
 	return nil

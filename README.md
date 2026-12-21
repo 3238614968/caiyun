@@ -1,6 +1,6 @@
 # 移动云盘管理系统
 
-[![Go](https://img.shields.io/badge/Go-1.26.11-00ADD8?logo=go&logoColor=white)](./backend/go.mod)
+[![Go](https://img.shields.io/badge/Go-1.26.12-00ADD8?logo=go&logoColor=white)](./backend/go.mod)
 [![Vue](https://img.shields.io/badge/Vue-3-42B883?logo=vuedotjs&logoColor=white)](./frontend/package.json)
 [![MySQL](https://img.shields.io/badge/MySQL-8.0+-4479A1?logo=mysql&logoColor=white)](./docker-compose.yml)
 [![Redis](https://img.shields.io/badge/Redis-7.0+-DC382D?logo=redis&logoColor=white)](./docker-compose.yml)
@@ -77,6 +77,19 @@
 
 日常批次先执行活动，再领取新增云朵、更新统计和清理资源；重复批次跳过当天已成功的动作，继续未完成项。多账号批量操作有并发上限，同账号保持任务顺序；抢兑提前准备设备与会话。性能和失败状态说明见 [任务流程优化](./backend/docs/TASK_EXECUTION_PERFORMANCE.md)。
 
+任务日志中的常见异常（[issue #2](https://github.com/3238614968/caiyun/issues/2)）应按服务端状态判断，不能将红色失败统一忽略或改成成功：
+
+| 现象 | 当前处理方式 |
+| --- | --- |
+| 签到 `614 / 活动太火爆啦` | 只提交一次签到，再查询今日签到状态；复查明确已签到才算成功，否则保留原始错误，不自动重放签到 |
+| 云朵大战 `json: cannot unmarshal…` | 兼容数字和字符串形式的状态码、整数计数；缺失令牌、剩余次数或非零业务码仍报错，单局失败立即停止并返回真实原因 |
+| 复活卡奖励 `500 / 2025年…` | 明确未持卡时不发起领取，已领取提示按已领处理；其他 500 保留失败，即使同时带有 `success: true` 也不误报成功 |
+| 云手机红包空 `retCode / desc` | 使用 `header.status / errMsg / data` 响应结构；任务登记不等于云币到账，真实设备前置条件未满足时保留待确认 |
+| 领取云朵、邀请好友“访问资源不存在” | 云朵按实际记录通过 `receiveV3` 领取并确认；邀请好友只核对分享奖励记录，不调用旧版统一领取接口 |
+| 任务列表某分组查询失败（如 `cloudEmail`） | 继续处理其他已查询成功的分组和奖励，同时保留失败分组及“不能确认完成”，不会把不完整列表记为全部完成 |
+
+以上兼容与状态确认由模拟响应回归测试验证，不保证上游活动始终开放。升级后重启同版本 API、Worker 并重新执行任务查看新日志；历史失败日志不会被改写。
+
 创建抢兑任务只需选择商品、账号、一个或多个时间点，以及是否长期抢兑。关闭长期抢兑时只执行一次，开启后每天按所选时间持续尝试；新旧任务均忽略历史 Cron、周期、日历、节假日和调休配置，会员商品仍保留本月同系列已兑换保护。仅有历史 Cron 而没有任务时间点的任务回退账号规则时间。
 
 明确失败的任务可通过“立即抢兑”手动重试，重新取得执行权并重置本轮重试次数，历史统计保留；运行中、已完成或结果待确认时仍会拦截。冲突日志显示当前任务状态，避免把历史 GK 当作新请求失败。说明见 [抢兑问题排查](./backend/docs/EXCHANGE_UI_TROUBLESHOOTING.md)。
@@ -116,7 +129,7 @@ flowchart LR
 
 | 层级 | 组件 |
 | --- | --- |
-| 后端 | Go 1.26.11、Gin、GORM |
+| 后端 | Go 1.26.12、Gin、GORM |
 | 前端 | Vue 3、TypeScript、Vite |
 | 数据 | MySQL 8、Redis 7 |
 | 测试 | Go testing、Vitest、Playwright |
@@ -149,7 +162,7 @@ docker compose up --build -d
 ### 环境要求
 
 - Docker Engine 与 Docker Compose v2（Docker 部署）
-- Go `1.26.11` 或更高版本（后端源码开发）
+- Go `1.26.12` 或更高版本（后端源码开发）
 - Node.js `20.19+（20.x）` 或 `22.12+` 与 npm（前端源码开发，需满足 Vite 的 engines 要求）
 - 可通过 `python` 命令调用的 Python 3（用于生成本地接口契约）
 - MySQL `8.0+`、Redis `7.0+`（仅源码开发或外部依赖部署）
