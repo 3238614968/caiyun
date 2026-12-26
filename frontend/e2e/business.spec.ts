@@ -80,6 +80,25 @@ test('兑换中心预定商品按每天所选时间执行', async ({ page }) => 
   await expect(page.getByRole('table').filter({ hasText: '10:30 · 每天' })).toBeVisible()
 })
 
+test('抢兑规则使用分钟输入且保留明确选择的午夜', async ({ page }) => {
+  await page.goto('/exchange')
+  await page.getByRole('tab', { name: '抢兑规则' }).click()
+  await page.getByRole('row').filter({ hasText: '抢兑主账号' }).getByRole('button', { name: '编辑' }).click()
+  const dialog = page.getByRole('dialog', { name: '编辑抢兑规则' })
+  const first = dialog.getByLabel('第一次抢兑', { exact: true })
+  const submit = dialog.getByRole('button', { name: '确定', exact: true })
+  await expect(first).toHaveValue('10:00')
+  await first.fill('')
+  await expect(submit).toBeDisabled()
+  await first.fill('00:00')
+  await dialog.getByLabel('第二次抢兑', { exact: true }).fill('16:05')
+  await dialog.locator('.el-select').nth(1).click()
+  await page.getByRole('option', { name: /E2E月卡/ }).click()
+  const saved = page.waitForRequest(req => req.method() === 'PUT' && new URL(req.url()).pathname === '/api/v1/exchange/rules/11')
+  await submit.click()
+  expect((await saved).postDataJSON()).toMatchObject({ exchange_time_1: '00:00:00', exchange_time_2: '16:05:00' })
+})
+
 test('管理员可保存抢兑配置并切换任务配置', async ({ page }) => {
   await page.goto('/admin')
 
@@ -89,7 +108,10 @@ test('管理员可保存抢兑配置并切换任务配置', async ({ page }) => 
   await expect(page.getByText('抢兑并发数')).toBeVisible()
 
   await page.locator('.el-input-number input').first().fill('7')
+  await page.getByLabel('自动兑换时间', { exact: true }).fill('00:05')
+  const configRequest = page.waitForRequest(req => req.method() === 'PUT' && new URL(req.url()).pathname === '/api/v1/admin/exchange/config')
   await page.getByRole('button', { name: '保存配置' }).first().click()
+  expect((await configRequest).postDataJSON()).toMatchObject({ exchange_time: '00:05', concurrency: 7 })
   await expect(page.getByText('保存配置成功')).toBeVisible()
 
   await page.getByRole('tab', { name: '任务管理' }).click()

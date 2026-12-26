@@ -81,11 +81,6 @@
         v-else-if="!accountID"
         description="选择账号后查看待领奖品"
       />
-      <el-skeleton
-        v-else-if="loading && !data"
-        :rows="6"
-        animated
-      />
       <el-empty
         v-else-if="data && !data.prizes.length"
         description="此账号暂无待领取奖品"

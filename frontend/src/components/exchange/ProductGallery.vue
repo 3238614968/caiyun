@@ -61,31 +61,12 @@
       class="product-grid"
       aria-label="正在加载商品"
     >
-      <el-skeleton
+      <div
         v-for="item in 6"
         :key="item"
-        animated
         class="product-skeleton"
-      >
-        <template #template>
-          <el-skeleton-item
-            variant="image"
-            class="skeleton-picture"
-          />
-          <el-skeleton-item
-            variant="h3"
-            style="width: 70%; margin-top: 18px"
-          />
-          <el-skeleton-item
-            variant="text"
-            style="width: 45%; margin-top: 10px"
-          />
-          <el-skeleton-item
-            variant="button"
-            style="width: 100%; margin-top: 24px"
-          />
-        </template>
-      </el-skeleton>
+        aria-hidden="true"
+      />
     </div>
     <el-alert
       v-else-if="error && products.length === 0"
@@ -184,8 +165,17 @@ const clearFilters = () => { keyword.value = ''; category.value = '' }
 .product-grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(248px,1fr)); gap:18px; }
 .product-grid.mobile-grid { grid-template-columns:1fr; }
 .product-grid { position: relative; }
-.product-skeleton { padding: 18px; border: 1px solid #e4e9f1; border-radius: 12px; background: #fff; }
-.skeleton-picture { width: 100%; height: 150px; border-radius: 8px; }
+.product-skeleton {
+  height: 270px;
+  border: 1px solid #e4e9f1;
+  border-radius: 12px;
+  background:
+    linear-gradient(#eef2f7 0 0) top / 100% 140px,
+    linear-gradient(#eef2f7 0 0) 14px 160px / 65% 16px,
+    linear-gradient(#eef2f7 0 0) 14px 188px / 42% 12px,
+    linear-gradient(#eef2f7 0 0) center bottom 14px / calc(100% - 28px) 36px white;
+  background-repeat: no-repeat;
+}
 .product-list-enter-active { transition: opacity var(--motion-standard), transform var(--motion-standard) var(--ease-enter); }
 .product-list-enter-from { opacity: 0; transform: translateY(6px); }
 .product-list-move { transition: transform var(--motion-surface) var(--ease-standard); }

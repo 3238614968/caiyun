@@ -142,13 +142,13 @@
                 :label="label"
                 required
               >
-                <el-time-picker
-                  v-model="form[key]"
-                  format="HH:mm"
-                  value-format="HH:mm:ss"
-                  placeholder="选择时间"
-                  style="width: 100%;"
+                <el-input
+                  type="time"
+                  step="60"
+                  :aria-label="label"
+                  :model-value="form[key]?.slice(0, 5)"
                   :size="controlSize"
+                  @update:model-value="form[key] = $event ? `${$event}:00` : ''"
                 />
               </el-form-item>
             </el-col>
@@ -190,6 +190,7 @@
         <el-button
           type="primary"
           :size="controlSize"
+          :disabled="!form.exchange_time_1 || !form.exchange_time_2"
           @click="$emit('submit')"
         >
           确定
