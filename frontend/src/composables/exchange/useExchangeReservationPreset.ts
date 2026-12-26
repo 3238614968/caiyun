@@ -1,4 +1,5 @@
 import type { Product } from '@/api/exchange'
+import { exchangeMinute } from '@/utils/exchange-schedule'
 
 export interface ExchangeReservationPreset {
   restockTimes: string[]
@@ -12,10 +13,7 @@ export function isDrinkCouponProduct(product: Pick<Product, 'category' | 'prize_
   return DRINK_COUPON_KEYWORDS.some((keyword) => category.includes(keyword) || prizeName.includes(keyword))
 }
 
-export function createExchangeReservationPreset(product: Pick<Product, 'category' | 'prize_name'>): ExchangeReservationPreset {
-  const exchangeTime = isDrinkCouponProduct(product) ? '10:30:00' : '10:00:00'
-
-  return {
-    restockTimes: [exchangeTime]
-  }
+export function createExchangeReservationPreset(product: Pick<Product, 'category' | 'prize_name' | 'restock_time'>): ExchangeReservationPreset {
+  const minute = exchangeMinute(product.restock_time) || (isDrinkCouponProduct(product) ? '10:30' : '10:00')
+  return { restockTimes: [`${minute}:00`] }
 }

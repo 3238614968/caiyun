@@ -159,6 +159,7 @@ func (r *ProductRepository) BatchUpdateByPrizeID(products []*models.Product) err
 				"p_order":               product.POrder,
 				"category":              product.Category,
 				"daily_remainder_count": product.DailyRemainderCount,
+				"restock_time":          product.RestockTime,
 				"memo":                  product.Memo,
 				"is_active":             product.IsActive,
 				"updated_at":            time.Now(),
@@ -173,7 +174,7 @@ func (r *ProductRepository) BatchUpdateByPrizeID(products []*models.Product) err
 func (r *ProductRepository) Upsert(product *models.Product) error {
 	return r.db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "prize_id"}},
-		DoUpdates: clause.AssignmentColumns([]string{"prize_name", "p_order", "category", "daily_remainder_count", "memo", "is_active"}),
+		DoUpdates: clause.AssignmentColumns([]string{"prize_name", "p_order", "category", "daily_remainder_count", "restock_time", "memo", "is_active"}),
 	}).Create(product).Error
 }
 
@@ -238,6 +239,7 @@ func (r *ProductRepository) UpsertProducts(products []*models.Product) (updated,
 				"daily_limit_count":     product.DailyLimitCount,
 				"daily_count":           product.DailyCount,
 				"daily_remainder_count": product.DailyRemainderCount,
+				"restock_time":          product.RestockTime,
 				"image_url":             product.ImageURL,
 				"stock_status":          product.StockStatus,
 				"last_stock_check":      product.LastStockCheck,
@@ -340,6 +342,7 @@ func (r *ProductRepository) ReplaceProducts(products []*models.Product) (updated
 			"daily_count",
 			"image_url",
 			"stock_status",
+			"restock_time",
 			"last_stock_check",
 			"memo",
 			"is_active",

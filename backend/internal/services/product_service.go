@@ -9,6 +9,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -126,8 +128,25 @@ func syncProductsFromCloudContext(ctx context.Context, productRepo *repository.P
 		return 0, fmt.Errorf("商品列表返回失败: %s", msg)
 	}
 
+	products, err := parseCloudProducts(resp.Result, time.Now())
+	if err != nil {
+		return 0, err
+	}
+	updated, inserted, disabled, syncedTasks, stoppedTasks, err := productRepo.ReplaceProducts(products)
+	if err != nil {
+		return 0, fmt.Errorf("保存商品失败: %w", err)
+	}
+	fmt.Printf("商品列表已刷新：最新商品 %d 个，更新 %d 个，新增 %d 个，下架旧商品 %d 个，同步抢兑任务 %d 个，停止失效任务 %d 个\n",
+		len(products), updated, inserted, disabled, syncedTasks, stoppedTasks)
+
+	return int64(len(products)), nil
+}
+
+func parseCloudProducts(result any, now time.Time) ([]*models.Product, error) {
 	type prizeInfo struct {
 		PrizeName           string `json:"prizeName"`
+		Hour                any    `json:"hour"`
+		Minute              any    `json:"minute"`
 		POrder              int    `json:"pOrder"`
 		DailyRemainderCount int    `json:"dailyRemainderCount"`
 		DailyLimitCount     int    `json:"dailyLimitCount"`
@@ -137,14 +156,14 @@ func syncProductsFromCloudContext(ctx context.Context, productRepo *repository.P
 		ImageURL            string `json:"imageUrl"`
 	}
 
-	resultBytes, err := json.Marshal(resp.Result)
+	resultBytes, err := json.Marshal(result)
 	if err != nil {
-		return 0, fmt.Errorf("序列化商品数据失败: %w", err)
+		return nil, fmt.Errorf("序列化商品数据失败: %w", err)
 	}
 
 	var grouped map[string][]prizeInfo
 	if err := json.Unmarshal(resultBytes, &grouped); err != nil {
-		return 0, fmt.Errorf("解析商品数据失败: %w", err)
+		return nil, fmt.Errorf("解析商品数据失败: %w", err)
 	}
 
 	categoryMap := map[string]string{
@@ -162,7 +181,6 @@ func syncProductsFromCloudContext(ctx context.Context, productRepo *repository.P
 		"15": "全国通用流量权益",
 	}
 
-	now := time.Now()
 	products := make([]*models.Product, 0, 128)
 	for categoryID, prizes := range grouped {
 		category := categoryMap[categoryID]
@@ -197,6 +215,7 @@ func syncProductsFromCloudContext(ctx context.Context, productRepo *repository.P
 				DailyCount:          item.DailyCount,
 				ImageURL:            item.ImageURL,
 				StockStatus:         stockStatus,
+				RestockTime:         productRestockTime(item.Hour, item.Minute),
 				LastStockCheck:      &now,
 				Memo:                item.Memo,
 				IsActive:            true,
@@ -206,15 +225,30 @@ func syncProductsFromCloudContext(ctx context.Context, productRepo *repository.P
 	}
 
 	if len(products) == 0 {
-		return 0, fmt.Errorf("未获取到任何商品数据")
+		return nil, fmt.Errorf("未获取到任何商品数据")
 	}
+	return products, nil
+}
 
-	updated, inserted, disabled, syncedTasks, stoppedTasks, err := productRepo.ReplaceProducts(products)
-	if err != nil {
-		return 0, fmt.Errorf("保存商品失败: %w", err)
+// The catalog may encode clock parts as numbers or strings. A missing or
+// malformed hint is not midnight and must not invalidate the entire catalog.
+func productRestockTime(hour, minute any) string {
+	part := func(raw any) (int, bool) {
+		switch v := raw.(type) {
+		case float64:
+			return int(v), v >= 0 && v == float64(int(v))
+		case string:
+			v = strings.TrimSpace(v)
+			n, err := strconv.ParseUint(v, 10, 8)
+			return int(n), err == nil && len(v) <= 2
+		default:
+			return 0, false
+		}
 	}
-	fmt.Printf("商品列表已刷新：最新商品 %d 个，更新 %d 个，新增 %d 个，下架旧商品 %d 个，同步抢兑任务 %d 个，停止失效任务 %d 个\n",
-		len(products), updated, inserted, disabled, syncedTasks, stoppedTasks)
-
-	return int64(len(products)), nil
+	h, hourOK := part(hour)
+	m, minuteOK := part(minute)
+	if !hourOK || !minuteOK || h > 23 || m > 59 {
+		return ""
+	}
+	return fmt.Sprintf("%02d:%02d", h, m)
 }

@@ -52,6 +52,14 @@ describe('exchange task account selection', () => {
     })
   })
 
+  it.each(['fixed', 'long_term'] as const)('uses the product slot for %s tasks', async (type) => {
+    const form = setup()
+    await form.prepareTaskForm({ id: 12, prize_name: '测试商品', restock_time: '16:05' } as Product, type)
+    expect(form.buildTaskPayload()).toMatchObject({
+      product_id: 12, task_type: type, restock_times: ['16:05:00'], scheduled_exchange_time: '16:05:00'
+    })
+  })
+
   it('submits the selected immediate account instead of the previous batch default', async () => {
     const form = setup()
     await form.prepareTaskForm()
@@ -60,8 +68,7 @@ describe('exchange task account selection', () => {
     // The immediate dialog changes the single-account selection.
     form.taskForm.value.account_id = 202
     expect(await form.confirmImmediateExchange()).toBe(true)
-    expect(immediateExchange).toHaveBeenCalledWith(expect.objectContaining({ account_id: 202 }))
-    expect(vi.mocked(immediateExchange).mock.calls[0][0]).not.toHaveProperty('account_ids')
+    expect(immediateExchange).toHaveBeenCalledWith({ product_id: 10, account_id: 202 })
   })
 
   it('does not exchange with a stale batch account after the selection is cleared', async () => {

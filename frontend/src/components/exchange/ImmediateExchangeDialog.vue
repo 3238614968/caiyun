@@ -7,6 +7,11 @@
     :width="isMobile ? '95%' : '480px'"
     :close-on-click-modal="false"
   >
+    <el-alert
+      type="info"
+      :closable="false"
+      title="确认后会立即提交。若要等到开抢时间，请返回选择「定时抢兑」。"
+    />
     <el-form label-position="top">
       <el-form-item label="兑换商品">
         <el-input

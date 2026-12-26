@@ -33,8 +33,22 @@ func (s *ExchangeService) GetExchangeTasksWithFilter(userID uint, isAdmin bool, 
 }
 
 func (s *ExchangeService) fillExchangeTaskRuntimePreview(tasks []*models.ExchangeTask, now time.Time) {
+	// Match the worker's clock even when the API process runs in UTC.
+	now = now.In(cstZone)
 	for _, task := range tasks {
 		if task == nil {
+			continue
+		}
+		task.NextRunAt = nil
+		if task.Status != string(models.ExchangeTaskPending) || task.Outcome == string(models.ExchangeOutcomeUnknown) {
+			continue
+		}
+		if !task.ExchangeAccount.IsActive {
+			task.SkipReason = "抢兑规则未启用"
+			continue
+		}
+		if !task.ExchangeAccount.Account.IsActive {
+			task.SkipReason = "云盘账号未启用"
 			continue
 		}
 		if s != nil && s.exchangeTaskRepo != nil {

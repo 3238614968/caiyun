@@ -37,7 +37,7 @@ func (r *SchemaRepository) ValidateCriticalSchema() error {
 		"users":            {"token_version", "normalized_username", "normalized_email"},
 		"task_configs":     {"task_type", "task_name", "description", "is_enabled", "sort_order", "run_in_batch", "updated_at", "deleted_at"},
 		"accounts":         {"is_active", "jwt_error_count"},
-		"products":         {"prize_id", "prize_name", "image_url", "stock_status", "is_active", "is_deleted"},
+		"products":         {"prize_id", "prize_name", "image_url", "stock_status", "restock_time", "is_active", "is_deleted"},
 		"exchange_rules":   {"exchange_time_1", "exchange_time_2", "is_active", "active_account_id"},
 		"exchange_tasks":   {"source_operation_id", "exchange_rule_id", "task_type", "status", "outcome", "scheduled_exchange_time", "restock_cycle", "restock_weekday", "restock_day_of_month", "restock_times", "custom_cron", "calendar_policy", "holiday_dates", "workday_dates", "skip_reason", "priority", "task_group", "timeout_seconds", "max_retries", "retry_count", "last_retry_at", "last_result", "success_count", "fail_count", "active_dedupe_key", "execution_token", "deleted_at"},
 		"exchange_records": {"exchange_rule_id", "outcome"},

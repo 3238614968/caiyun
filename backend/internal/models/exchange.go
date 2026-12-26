@@ -9,19 +9,20 @@ import (
 // Product 商品模型
 type Product struct {
 	ID                  uint           `gorm:"primarykey" json:"id"`
-	PrizeID             string         `gorm:"uniqueIndex;size:100;not null" json:"prize_id"`         // 商品 ID(来自 API)
-	PrizeName           string         `gorm:"column:prize_name;size:255;not null" json:"prize_name"` // 商品名称
-	POrder              int            `gorm:"default:0" json:"p_order"`                              // 云朵价格
-	Category            string         `gorm:"size:100;default:'未知分类'" json:"category"`               // 商品分类
-	DailyRemainderCount int            `gorm:"default:0" json:"daily_remainder_count"`                // 每日剩余数量
-	DailyLimitCount     int            `gorm:"default:0" json:"daily_limit_count"`                    // 每日限购数量
-	DailyCount          int            `gorm:"default:0" json:"daily_count"`                          // 每日发放上限
-	ImageURL            string         `gorm:"column:image_url;size:500;default:''" json:"image_url"` // 商品图片URL
-	StockStatus         string         `gorm:"size:20;default:'unknown'" json:"stock_status"`         // 库存状态
-	LastStockCheck      *time.Time     `json:"last_stock_check,omitempty"`                            // 最后库存检查时间
-	Memo                string         `gorm:"type:text" json:"memo"`                                 // 商品备注信息
-	IsActive            bool           `gorm:"default:true" json:"is_active"`                         // 是否启用
-	IsDeleted           bool           `gorm:"default:false" json:"is_deleted"`                       // 是否已删除（软删除标记）
+	PrizeID             string         `gorm:"uniqueIndex;size:100;not null" json:"prize_id"`            // 商品 ID(来自 API)
+	PrizeName           string         `gorm:"column:prize_name;size:255;not null" json:"prize_name"`    // 商品名称
+	POrder              int            `gorm:"default:0" json:"p_order"`                                 // 云朵价格
+	Category            string         `gorm:"size:100;default:'未知分类'" json:"category"`                  // 商品分类
+	DailyRemainderCount int            `gorm:"default:0" json:"daily_remainder_count"`                   // 每日剩余数量
+	DailyLimitCount     int            `gorm:"default:0" json:"daily_limit_count"`                       // 每日限购数量
+	DailyCount          int            `gorm:"default:0" json:"daily_count"`                             // 每日发放上限
+	ImageURL            string         `gorm:"column:image_url;size:500;default:''" json:"image_url"`    // 商品图片URL
+	StockStatus         string         `gorm:"size:20;default:'unknown'" json:"stock_status"`            // 库存状态
+	RestockTime         string         `gorm:"size:5;not null;default:''" json:"restock_time,omitempty"` // 上游参考场次（北京时间 HH:mm），未知时留空
+	LastStockCheck      *time.Time     `json:"last_stock_check,omitempty"`                               // 最后库存检查时间
+	Memo                string         `gorm:"type:text" json:"memo"`                                    // 商品备注信息
+	IsActive            bool           `gorm:"default:true" json:"is_active"`                            // 是否启用
+	IsDeleted           bool           `gorm:"default:false" json:"is_deleted"`                          // 是否已删除（软删除标记）
 	UpdatedAt           time.Time      `json:"updated_at"`
 	CreatedAt           time.Time      `json:"created_at"`
 	DeletedAt           gorm.DeletedAt `gorm:"index" json:"-"`
@@ -63,30 +64,30 @@ type ExchangeAccount = ExchangeRule
 type ExchangeTask struct {
 	ID                    uint       `gorm:"primarykey" json:"id"`
 	SourceOperationID     *string    `gorm:"column:source_operation_id;size:36;uniqueIndex" json:"-"`
-	UserID                uint       `gorm:"not null;index" json:"user_id"`                                                     // 用户 ID
-	ExchangeAccountID     uint       `gorm:"column:exchange_rule_id;not null;index" json:"exchange_account_id"`                 // 抢兑规则 ID（历史 JSON 字段名保留）
-	ProductID             uint       `gorm:"not null;index" json:"product_id"`                                                  // 商品 ID
-	PrizeID               string     `gorm:"size:100;not null" json:"prize_id"`                                                 // 商品 ID(来自 API)
-	PrizeName             string     `gorm:"size:255;not null" json:"prize_name"`                                               // 商品名称
-	TaskType              string     `gorm:"size:20;default:'fixed'" json:"task_type"`                                          // 任务类型：fixed=固定次数，long_term=长期抢兑
-	MaxAttempts           int        `gorm:"default:1" json:"max_attempts"`                                                     // 最大抢兑次数 (固定次数模式)
-	ScheduledExchangeTime string     `gorm:"column:scheduled_exchange_time;type:time" json:"scheduled_exchange_time,omitempty"` // 任务级指定抢兑时间；为空时使用账号规则时间
-	RestockCycle          string     `gorm:"size:20;default:'daily'" json:"restock_cycle"`                                      // 补货周期：daily/weekly/monthly/once
-	RestockWeekday        *int       `json:"restock_weekday,omitempty"`                                                         // 周期为 weekly 时的星期，0=周日
-	RestockDayOfMonth     *int       `json:"restock_day_of_month,omitempty"`                                                    // 周期为 monthly 时的日期
-	RestockTimes          string     `gorm:"type:text" json:"restock_times,omitempty"`                                          // 补货时间点列表，逗号分隔 HH:MM[:SS]
-	CustomCron            string     `gorm:"size:120;default:''" json:"custom_cron,omitempty"`                                  // 自定义 cron，优先于固定时间/补货时间
-	CalendarPolicy        string     `gorm:"size:20;default:'all'" json:"calendar_policy"`                                      // 日历策略：all/workday/holiday
-	HolidayDates          string     `gorm:"type:text" json:"holiday_dates,omitempty"`                                          // 额外节假日 YYYY-MM-DD，逗号分隔
-	WorkdayDates          string     `gorm:"type:text" json:"workday_dates,omitempty"`                                          // 调休工作日 YYYY-MM-DD，逗号分隔
-	SkipReason            string     `gorm:"size:255;default:''" json:"skip_reason,omitempty"`                                  // 最近一次调度跳过原因
-	AttemptedCount        int        `gorm:"default:0" json:"attempted_count"`                                                  // 已抢兑次数
-	Status                string     `gorm:"size:20;default:'pending'" json:"status"`                                           // 任务状态
-	ExecutionToken        string     `gorm:"size:36;not null;default:''" json:"-"`                                              // 当前执行租约令牌，防止陈旧 Worker 回写
-	LastAttemptAt         *time.Time `json:"last_attempt_at,omitempty"`                                                         // 最后抢兑时间
-	LastResult            string     `gorm:"type:text" json:"last_result"`                                                      // 最后抢兑结果
-	Outcome               string     `gorm:"size:16;not null;default:''" json:"outcome,omitempty"`                              // 当前提交保护或最近结果
-	NextRunAt             *time.Time `gorm:"-" json:"next_run_at,omitempty"`                                                    // 下一次预计触发时间（只读预览）
+	UserID                uint       `gorm:"not null;index" json:"user_id"`                                     // 用户 ID
+	ExchangeAccountID     uint       `gorm:"column:exchange_rule_id;not null;index" json:"exchange_account_id"` // 抢兑规则 ID（历史 JSON 字段名保留）
+	ProductID             uint       `gorm:"not null;index" json:"product_id"`                                  // 商品 ID
+	PrizeID               string     `gorm:"size:100;not null" json:"prize_id"`                                 // 商品 ID(来自 API)
+	PrizeName             string     `gorm:"size:255;not null" json:"prize_name"`                               // 商品名称
+	TaskType              string     `gorm:"size:20;default:'fixed'" json:"task_type"`                          // 任务类型：fixed=固定次数，long_term=长期抢兑
+	MaxAttempts           int        `gorm:"default:1" json:"max_attempts"`                                     // 最大抢兑次数 (固定次数模式)
+	ScheduledExchangeTime string     `gorm:"type:time;default:null" json:"scheduled_exchange_time,omitempty"`   // 多场次或使用规则时间时留 NULL，不能写入空串或午夜
+	RestockCycle          string     `gorm:"size:20;default:'daily'" json:"restock_cycle"`                      // 补货周期：daily/weekly/monthly/once
+	RestockWeekday        *int       `json:"restock_weekday,omitempty"`                                         // 周期为 weekly 时的星期，0=周日
+	RestockDayOfMonth     *int       `json:"restock_day_of_month,omitempty"`                                    // 周期为 monthly 时的日期
+	RestockTimes          string     `gorm:"type:text" json:"restock_times,omitempty"`                          // 补货时间点列表，逗号分隔 HH:MM[:SS]
+	CustomCron            string     `gorm:"size:120;default:''" json:"custom_cron,omitempty"`                  // 自定义 cron，优先于固定时间/补货时间
+	CalendarPolicy        string     `gorm:"size:20;default:'all'" json:"calendar_policy"`                      // 日历策略：all/workday/holiday
+	HolidayDates          string     `gorm:"type:text" json:"holiday_dates,omitempty"`                          // 额外节假日 YYYY-MM-DD，逗号分隔
+	WorkdayDates          string     `gorm:"type:text" json:"workday_dates,omitempty"`                          // 调休工作日 YYYY-MM-DD，逗号分隔
+	SkipReason            string     `gorm:"size:255;default:''" json:"skip_reason,omitempty"`                  // 最近一次调度跳过原因
+	AttemptedCount        int        `gorm:"default:0" json:"attempted_count"`                                  // 已抢兑次数
+	Status                string     `gorm:"size:20;default:'pending'" json:"status"`                           // 任务状态
+	ExecutionToken        string     `gorm:"size:36;not null;default:''" json:"-"`                              // 当前执行租约令牌，防止陈旧 Worker 回写
+	LastAttemptAt         *time.Time `json:"last_attempt_at,omitempty"`                                         // 最后抢兑时间
+	LastResult            string     `gorm:"type:text" json:"last_result"`                                      // 最后抢兑结果
+	Outcome               string     `gorm:"size:16;not null;default:''" json:"outcome,omitempty"`              // 当前提交保护或最近结果
+	NextRunAt             *time.Time `gorm:"-" json:"next_run_at,omitempty"`                                    // 下一次预计触发时间（只读预览）
 	// 新增字段：优先级、分组、超时控制
 	Priority        int              `gorm:"default:0" json:"priority"`            // 优先级：0-普通，1-重要，2-紧急
 	TaskGroup       string           `gorm:"size:50;default:''" json:"task_group"` // 任务分组标识

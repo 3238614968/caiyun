@@ -35,6 +35,7 @@
           filterable
           clearable
           style="width: 100%;"
+          @change="handleProductChange"
         >
           <el-option
             v-for="product in products"
@@ -64,7 +65,7 @@
             size="small"
             :type="currentProduct.stock_status === 'available' ? 'success' : 'warning'"
           >
-            {{ currentProduct.stock_status === 'available' ? '当前可兑' : '可预定' }}
+            {{ currentProduct.stock_status === 'available' ? '同步时有库存' : '可预定' }}
           </el-tag>
         </div>
       </el-form-item>
@@ -175,11 +176,38 @@
         title="暂无可用云盘账号，请先到账号管理页面添加账号。"
       />
 
+      <el-alert
+        v-if="lowBalanceCount"
+        class="balance-hint"
+        type="warning"
+        :closable="false"
+        :title="`上次同步时，所选账号中有 ${lowBalanceCount} 个不足 ${currentProduct?.p_order} 云朵，请在开抢前确认余额。`"
+      />
+
       <el-form-item
         label="抢兑时间"
         required
       >
         <div class="time-select-block">
+          <div
+            v-if="currentProduct"
+            class="hint-text"
+          >
+            <template v-if="referenceTime">
+              商品参考场次 <strong>{{ referenceTime }}</strong>（北京时间）
+              <el-button
+                v-if="!form.restock_times.includes(`${referenceTime}:00`)"
+                type="primary"
+                link
+                @click="addTime(referenceTime)"
+              >
+                加入此场次
+              </el-button>
+            </template>
+            <template v-else>
+              商品未提供场次，默认时间仅供参考，请按活动页核对。
+            </template>
+          </div>
           <div class="selected-times">
             <el-tag
               v-for="time in form.restock_times"
@@ -202,15 +230,20 @@
               step="60"
               aria-label="新增抢兑时间"
               class="time-picker"
+              @keydown.enter.prevent="addTime(pendingTime)"
             >
             <el-button
               :disabled="!pendingTime"
-              @click="addTime"
+              @click="addTime(pendingTime)"
             >
               添加时间
             </el-button>
           </div>
-          <span class="hint-text">支持多个时间点，每天执行，提前一分钟预热。</span>
+          <span
+            v-if="hasUnaddedTime"
+            class="hint-text unadded-time"
+            role="status"
+          >{{ pendingTime }} 尚未加入计划，请点击「添加时间」或清空输入。</span>
         </div>
       </el-form-item>
 
@@ -220,17 +253,22 @@
             v-model="longTerm"
             aria-label="长期抢兑"
           />
-          <span class="hint-text">{{ longTerm ? '每天按所选时间持续抢兑' : '只执行一次抢兑' }}</span>
+          <span class="hint-text">{{ longTerm ? '每天执行，成功后仍可能再次消耗云朵' : '只执行最近一场，失败后不再自动换场' }}</span>
         </div>
       </el-form-item>
     </el-form>
-    <div
-      class="task-plan-preview"
-      aria-live="polite"
-    >
-      <span class="status-dot" /><span>{{ selectedAccountCount ? `已选择 ${selectedAccountCount} 个账号` : '等待选择账号' }}<small>{{ form.restock_times.length ? `${form.restock_times.join(' / ')} · ${longTerm ? '每天执行' : '执行一次'}` : '添加时间后，即可创建任务' }}</small></span>
-    </div>
     <template #footer>
+      <div
+        class="task-plan-preview"
+        aria-live="polite"
+      >
+        <span v-if="paused">抢兑已暂停，任务保存后需等待管理员开启。</span>
+        <span v-else-if="nextSlot">
+          {{ longTerm ? '长期' : '单次' }} · 预计下次：<strong>{{ nextSlot }}</strong>（北京时间）
+          <small>系统提前 1 分钟预热，无需手动提前。</small>
+        </span>
+        <span v-else>添加时间后，即可创建任务</span>
+      </div>
       <el-button
         :disabled="submitting"
         @click="visible = false"
@@ -253,7 +291,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { normalizeExchangeTime } from '@/utils/exchange-schedule'
+import { exchangeMinute, nextExchangeSlotLabel, normalizeExchangeTime } from '@/utils/exchange-schedule'
+import { createExchangeReservationPreset } from '@/composables/exchange/useExchangeReservationPreset'
 import { clearExchangeRuleSelection, syncCloudAccountSelection, syncExchangeRuleSelection, type ExchangeTaskForm } from '@/composables/exchange/useExchangeForms'
 import type { Account } from '@/api/account'
 import type { ExchangeRule, Product } from '@/api/exchange'
@@ -263,11 +302,11 @@ const form = defineModel<ExchangeTaskForm>('form', { required: true })
 
 const props = defineProps<{
   isMobile: boolean
-  selectedProduct: Product | null
   accounts: ExchangeRule[]
   products: Product[]
   userAccounts: Account[]
   userAccountsLoading: boolean
+  paused?: boolean
   submitting?: boolean
 }>()
 
@@ -275,40 +314,67 @@ defineEmits<{
   submit: []
 }>()
 
-const pendingTime = ref('16:00')
+const pendingTime = ref('')
+const now = ref(new Date())
+let timesEdited = false
 const longTerm = computed({
   get: () => form.value.task_type === 'long_term',
   set: (value: boolean) => { form.value.task_type = value ? 'long_term' : 'fixed' }
 })
-watch(visible, (open) => { if (open) pendingTime.value = '16:00' })
+watch(visible, (open, _, onCleanup) => {
+  if (!open) return
+  pendingTime.value = ''
+  timesEdited = false
+  now.value = new Date()
+  const timer = window.setInterval(() => { now.value = new Date() }, 1000)
+  onCleanup(() => window.clearInterval(timer))
+})
 
 const hasCloudAccounts = computed(() => props.userAccounts.length > 0)
-const currentProduct = computed(() => props.products.find(product => product.id === form.value.product_id) || props.selectedProduct)
+const currentProduct = computed(() => props.products.find(product => product.id === form.value.product_id))
+const referenceTime = computed(() => exchangeMinute(currentProduct.value?.restock_time))
+const nextSlot = computed(() => nextExchangeSlotLabel(form.value.restock_times, now.value))
+const hasUnaddedTime = computed(() => Boolean(pendingTime.value && !form.value.restock_times.includes(`${pendingTime.value}:00`)))
 const selectedAccountCount = computed(() => (
   hasCloudAccounts.value ? form.value.account_ids.length : form.value.exchange_rule_ids.length
 ))
-const canSubmit = computed(() => Boolean(form.value.product_id && selectedAccountCount.value > 0 && form.value.restock_times.length > 0))
+const lowBalanceCount = computed(() => {
+  const price = currentProduct.value?.p_order || 0
+  const insufficient = (balance?: number) => typeof balance === 'number' && balance < price
+  if (hasCloudAccounts.value) {
+    return props.userAccounts.filter(account => form.value.account_ids.includes(account.id) && insufficient(account.cloud_count)).length
+  }
+  return props.accounts.filter(rule => form.value.exchange_rule_ids.includes(rule.id) && insufficient(rule.account?.cloud_count)).length
+})
+const canSubmit = computed(() => Boolean(currentProduct.value && selectedAccountCount.value && nextSlot.value && !hasUnaddedTime.value))
 
-const addTime = () => {
-  if (!pendingTime.value) return
+const handleProductChange = () => {
+  if (!timesEdited && currentProduct.value) {
+    form.value.restock_times = createExchangeReservationPreset(currentProduct.value).restockTimes
+  }
+}
+
+const addTime = (value: string) => {
+  if (!value) return
   try {
-    const time = normalizeExchangeTime(pendingTime.value)
+    const time = normalizeExchangeTime(value)
     if (form.value.restock_times.includes(time)) {
       ElMessage.info('该时间已添加')
-      return
-    }
-    if (form.value.restock_times.length >= 100) {
+    } else if (form.value.restock_times.length >= 100) {
       ElMessage.warning('抢兑时间不能超过 100 个')
       return
+    } else {
+      form.value.restock_times = [...form.value.restock_times, time].sort()
+      timesEdited = true
     }
-    form.value.restock_times = [...form.value.restock_times, time].sort()
-    pendingTime.value = ''
+    if (value === pendingTime.value) pendingTime.value = ''
   } catch (error) {
     ElMessage.warning((error as Error).message)
   }
 }
 
 const removeTime = (time: string) => {
+  timesEdited = true
   form.value.restock_times = form.value.restock_times.filter(value => value !== time)
 }
 
@@ -345,7 +411,9 @@ const clearSelectedAccounts = () => {
 </script>
 
 <style scoped>
-.task-tip { margin-bottom: 16px; }
+.balance-hint { margin-bottom: 16px; }
+.time-select-block .unadded-time { color: #b45309; }
+.hint-text strong, .task-plan-preview strong { color: #1d4ed8; font-variant-numeric: tabular-nums; }
 .product-summary { display:flex; align-items:center; gap:8px; flex-wrap:wrap; color:#334155; }
 .option-meta { float:right; color:#94a3b8; font-size:12px; margin-left:12px; }
 .account-state { float:right; margin-top:3px; }
@@ -367,6 +435,12 @@ const clearSelectedAccounts = () => {
 .task-stepper i { font-style: normal; width: 24px; height: 24px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 50%; font-size: 9px; transition: background .2s, color .2s; }
 .task-stepper .complete { color: var(--text-secondary); }
 .task-stepper .complete i { background: var(--accent-soft); border-color: #c6e2ff; color: var(--accent); }
-.task-plan-preview { display: flex; align-items: center; gap: 12px; background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 9px; padding: 14px; font-size: 11px; color: var(--text-secondary); }
-.task-plan-preview small { display: block; margin-top: 6px; color: var(--text-muted); font-size: 10px; }
+.task-plan-preview { flex: 0 0 100%; box-sizing: border-box; text-align: left; background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 9px; padding: 12px; margin-bottom: 14px; font-size: 14px; color: var(--text-secondary); }
+.task-plan-preview small { display: block; margin-top: 6px; line-height: 1.5; color: #64748b; font-size: 12px; }
+@media (max-width: 768px) {
+  .task-stepper { display: none; }
+  .task-plan-preview { padding: 8px 10px; margin-bottom: 0; font-size: 13px; }
+  .task-plan-preview small { margin-top: 2px; }
+  .time-select-block { gap: 6px; }
+}
 </style>

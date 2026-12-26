@@ -30,7 +30,6 @@
           :prefix-icon="Search"
           class="search-input"
           aria-label="搜索商品名称"
-          @change="$emit('search')"
         />
 
         <div
@@ -54,6 +53,7 @@
           </el-radio-group>
         </div>
       </div>
+      <span class="filter-hint">库存和场次来自最近一次同步（北京时间），实际余量和兑换资格以活动页为准。</span>
     </div>
 
     <div
@@ -129,7 +129,7 @@
         :product="product"
         :image-source="getProductImageSource(product)"
         :is-mobile="isMobile"
-        :immediate-enabled="!!exchangeConfig?.immediate_exchange_enabled"
+        :immediate-enabled="!!exchangeConfig?.enabled && exchangeConfig.immediate_exchange_enabled"
         :busy="busyProductId === product.id"
         @reserve="$emit('reserve', product)"
         @immediate="$emit('immediate', product)"
@@ -141,7 +141,7 @@
 
 <script setup lang="ts">
 import { Search } from '@element-plus/icons-vue'
-import type { ExchangeConfig } from '@/api/exchange'
+import type { ExchangeConfigPublic } from '@/api/exchange'
 import type { ProductImageSource } from '@/utils/product-image'
 import ProductCard from '@/components/exchange/ProductCard.vue'
 
@@ -152,7 +152,7 @@ defineProps<{
   isMobile: boolean
   products: any[]
   categories: string[]
-  exchangeConfig: ExchangeConfig | null
+  exchangeConfig: ExchangeConfigPublic | null
   loading?: boolean
   error?: string
   busyProductId?: number | null
@@ -160,7 +160,6 @@ defineProps<{
 }>()
 
 defineEmits<{
-  search: []
   retry: []
   reserve: [product: any]
   immediate: [product: any]

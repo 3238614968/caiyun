@@ -18,6 +18,7 @@ type ProductResponse struct {
 	DailyCount          int        `json:"daily_count"`
 	ImageURL            string     `json:"image_url"`
 	StockStatus         string     `json:"stock_status"`
+	RestockTime         string     `json:"restock_time,omitempty"`
 	LastStockCheck      *time.Time `json:"last_stock_check,omitempty"`
 	Memo                string     `json:"memo"`
 	IsActive            bool       `json:"is_active"`
@@ -30,7 +31,7 @@ func ToProductResponse(product *models.Product) *ProductResponse {
 	if product == nil {
 		return nil
 	}
-	return &ProductResponse{ID: product.ID, PrizeID: product.PrizeID, PrizeName: product.PrizeName, POrder: product.POrder, Category: product.Category, DailyRemainderCount: product.DailyRemainderCount, DailyLimitCount: product.DailyLimitCount, DailyCount: product.DailyCount, ImageURL: product.ImageURL, StockStatus: product.StockStatus, LastStockCheck: product.LastStockCheck, Memo: product.Memo, IsActive: product.IsActive, IsDeleted: product.IsDeleted, UpdatedAt: product.UpdatedAt, CreatedAt: product.CreatedAt}
+	return &ProductResponse{ID: product.ID, PrizeID: product.PrizeID, PrizeName: product.PrizeName, POrder: product.POrder, Category: product.Category, DailyRemainderCount: product.DailyRemainderCount, DailyLimitCount: product.DailyLimitCount, DailyCount: product.DailyCount, ImageURL: product.ImageURL, StockStatus: product.StockStatus, RestockTime: product.RestockTime, LastStockCheck: product.LastStockCheck, Memo: product.Memo, IsActive: product.IsActive, IsDeleted: product.IsDeleted, UpdatedAt: product.UpdatedAt, CreatedAt: product.CreatedAt}
 }
 
 func ToProductResponses(products []*models.Product) []*ProductResponse {

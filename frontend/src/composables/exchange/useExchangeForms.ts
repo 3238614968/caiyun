@@ -10,7 +10,6 @@ export interface ExchangeTaskForm {
   exchange_account_ids: number[]
   product_id: number | null
   task_type: 'fixed' | 'long_term'
-  max_attempts: number
   restock_times: string[]
 }
 
@@ -62,8 +61,7 @@ function createTaskForm(): ExchangeTaskForm {
     exchange_account_ids: [],
     product_id: null,
     task_type: 'fixed',
-    max_attempts: 1,
-    restock_times: ['10:00:00']
+    restock_times: []
   }
 }
 
