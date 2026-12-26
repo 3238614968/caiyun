@@ -319,6 +319,7 @@ def resource_schemas() -> dict[str, dict[str, Any]]:
                 "id": positive, "prize_id": {"type": "string"}, "prize_name": {"type": "string"}, "p_order": {"type": "integer"}, "category": {"type": "string"},
                 "daily_remainder_count": {"type": "integer"}, "daily_limit_count": {"type": "integer"}, "daily_count": {"type": "integer"},
                 "image_url": {"type": "string"}, "stock_status": {"type": "string"}, "last_stock_check": time, "memo": {"type": "string"},
+                "restock_time": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "description": "商品同步时返回的参考开抢时间（北京时间），不覆盖任务设置"},
                 "is_active": {"type": "boolean"}, "is_deleted": {"type": "boolean"}, "created_at": time, "updated_at": time,
             },
         },

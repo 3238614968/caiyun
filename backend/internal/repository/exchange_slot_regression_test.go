@@ -1,10 +1,32 @@
 package repository
 
 import (
-	"caiyun/internal/models"
+	"strings"
 	"testing"
 	"time"
+
+	"caiyun/internal/models"
+
+	"gorm.io/gorm"
 )
+
+func TestExchangeTaskInsertDistinguishesUnsetTimeFromMidnight(t *testing.T) {
+	repo, _, _ := newExchangeClaimSQLRepository(t, "pending")
+	for _, task := range []*models.ExchangeTask{
+		{}, // use the account rule
+		{RestockTimes: "10:00:00,16:00:00"},
+		{ScheduledExchangeTime: "00:00:00"},
+	} {
+		query := repo.db.ToSQL(func(tx *gorm.DB) *gorm.DB { return tx.Create(task) })
+		includesTime := strings.Contains(query, "`scheduled_exchange_time`")
+		if !strings.HasPrefix(query, "INSERT") || includesTime != (task.ScheduledExchangeTime != "") {
+			t.Errorf("unexpected scheduled_exchange_time for %q: %s", task.ScheduledExchangeTime, query)
+		}
+		if includesTime && !strings.Contains(query, "'00:00:00'") {
+			t.Errorf("explicit midnight lost: %s", query)
+		}
+	}
+}
 
 func TestWarmupDecisionUsesRequestedMinuteAndIgnoresUnrelatedTasks(t *testing.T) {
 	warmup := time.Date(2026, 9, 30, 17, 50, 30, 0, time.FixedZone("CST", 8*3600))

@@ -1,5 +1,6 @@
 import { computed, ref, type Ref } from 'vue'
 import { normalizeExchangeSchedule } from '@/utils/exchange-schedule'
+import { createExchangeReservationPreset } from './useExchangeReservationPreset'
 import { ElMessage } from 'element-plus'
 import {
   createExchangeTask,
@@ -96,7 +97,7 @@ export function useExchangeTaskActions(options: UseExchangeTaskActionsOptions) {
       : selectableExchangeAccounts.value.length
   )
 
-  const prepareTaskForm = async (product?: Product | null, taskType: 'fixed' | 'long_term' = 'fixed', maxAttempts = 1) => {
+  const prepareTaskForm = async (product?: Product | null, taskType: 'fixed' | 'long_term' = 'fixed') => {
     options.resetTaskForm()
 
     if (options.products.value.length === 0) {
@@ -114,7 +115,7 @@ export function useExchangeTaskActions(options: UseExchangeTaskActionsOptions) {
     const targetProduct = product || options.products.value[0]
     options.taskForm.value.product_id = targetProduct?.id ?? null
     options.taskForm.value.task_type = taskType
-    options.taskForm.value.max_attempts = maxAttempts
+    options.taskForm.value.restock_times = createExchangeReservationPreset(targetProduct).restockTimes
 
     if (!options.isAdmin.value) {
       await options.loadUserAccounts(true)
@@ -135,26 +136,21 @@ export function useExchangeTaskActions(options: UseExchangeTaskActionsOptions) {
       return null
     }
 
-    // Immediate exchange uses only the dialog's single selection. Batch
-    // defaults may still be present in this shared form after it is changed.
+    // Immediate exchange uses only the dialog's single selection, not its
+    // previous batch selections or any of the scheduled task fields.
+    const payload: CreateExchangeTaskRequest = { product_id: productId }
     if (allowBatch) {
       syncExchangeRuleSelection(options.taskForm.value)
       options.taskForm.value.account_ids = Array.from(new Set((options.taskForm.value.account_ids || []).filter(Boolean)))
       options.taskForm.value.account_id = options.taskForm.value.account_ids[0] ?? options.taskForm.value.account_id ?? null
-    }
-
-    let schedule: ReturnType<typeof normalizeExchangeSchedule>
-    try {
-      schedule = normalizeExchangeSchedule(options.taskForm.value)
-    } catch (error) {
-      ElMessage.warning((error as Error).message)
-      return null
-    }
-    const payload: CreateExchangeTaskRequest = {
-      ...schedule,
-      product_id: productId,
-      task_type: options.taskForm.value.task_type,
-      max_attempts: 1
+      try {
+        Object.assign(payload, normalizeExchangeSchedule(options.taskForm.value))
+      } catch (error) {
+        ElMessage.warning((error as Error).message)
+        return null
+      }
+      payload.task_type = options.taskForm.value.task_type
+      payload.max_attempts = 1
     }
 
     const accountIds = options.taskForm.value.account_ids

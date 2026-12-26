@@ -38,7 +38,7 @@ export const formatExchangeResult = (message?: string, status?: string, outcome?
     return { label: '资格查询失败', type: 'warning' }
   }
 
-  if (raw.includes('兑换资格校验未通过') || raw.includes('非目标用户')) {
+  if (raw.includes('兑换资格校验未通过') || raw.includes('兑换条件未满足') || raw.includes('非目标用户')) {
     return { label: '兑换资格未满足', type: 'warning' }
   }
 
@@ -54,7 +54,7 @@ export const formatExchangeResult = (message?: string, status?: string, outcome?
     return { label: '本次已跳过', type: 'warning' }
   }
 
-  if (raw.includes('无库存') || raw.includes('库存不足') || raw.includes('已兑完') || raw.includes('已耗尽') || raw.includes('单日已耗尽')) {
+  if (raw.includes('无库存') || raw.includes('库存不足') || raw.includes('库存已抢完') || raw.includes('已兑完') || raw.includes('已耗尽')) {
     return { label: '库存已抢完', type: 'warning' }
   }
 
@@ -72,6 +72,10 @@ export const formatExchangeResult = (message?: string, status?: string, outcome?
 
   if (/code=610\b/.test(raw) || /Error Code[：:]\s*GK/i.test(raw)) {
     return { label: '活动服务拒绝（610/GK）', type: 'warning' }
+  }
+
+  if (raw.includes('活动验证未通过')) {
+    return { label: '活动验证未通过', type: 'warning' }
   }
 
   if (raw.includes('活动异常') || raw.includes('Error Code')) {

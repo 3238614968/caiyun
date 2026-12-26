@@ -37,11 +37,14 @@
           <div class="mobile-task-info">
             <div class="mobile-task-item">
               <span class="label">抢兑计划</span>
-              <span class="value">{{ formatTaskSchedule(task) }}</span>
+              <span class="value">
+                {{ formatTaskSchedule(task) }}
+                <span class="schedule-note">{{ scheduleNote(task) }}</span>
+              </span>
             </div>
             <div class="mobile-task-item">
               <span class="label">下次执行</span>
-              <span class="value">{{ formatNextRun(task.next_run_at) }}</span>
+              <span class="value">{{ nextRunLabel(task) }}</span>
             </div>
             <div class="mobile-task-item">
               <span class="label">执行进度</span>
@@ -179,7 +182,8 @@
           <template #default="{ row }">
             <div class="schedule-cell">
               <span class="task-schedule">{{ formatTaskSchedule(row) }}</span>
-              <span class="secondary-text">下次：{{ formatNextRun(row.next_run_at) }}</span>
+              <span class="secondary-text">下次：{{ nextRunLabel(row) }}</span>
+              <span class="schedule-note">{{ scheduleNote(row) }}</span>
             </div>
           </template>
         </el-table-column>
@@ -194,7 +198,7 @@
               <span
                 v-if="row.last_attempt_at"
                 class="secondary-text"
-              >最近：{{ formatNextRun(row.last_attempt_at) }}</span>
+              >最近：{{ formatExchangeDateTime(row.last_attempt_at) }}</span>
             </div>
           </template>
         </el-table-column>
@@ -291,14 +295,17 @@
 import type { TagProps } from 'element-plus'
 import type { ExchangeTask } from '@/api/exchange'
 import { formatExchangeResult } from '@/utils/exchange-result'
+import { exchangeMinute, exchangeTaskSlots, formatExchangeDateTime } from '@/utils/exchange-schedule'
 
 const props = withDefaults(defineProps<{
   isMobile: boolean
   tasks: ExchangeTask[]
   isAdmin?: boolean
+  paused?: boolean
   currentUserId?: number
 }>(), {
   isAdmin: false,
+  paused: false,
   currentUserId: 0
 })
 
@@ -326,21 +333,22 @@ const formatExchangeAccountLabel = (task: ExchangeTask) => {
   return label || `规则 ${task.exchange_rule_id || task.exchange_account_id || '-'}`
 }
 
-const formatTime = (value?: string) => value ? value.slice(0, 5) : '规则时间'
-
 const formatTaskSchedule = (task: ExchangeTask) => {
-  const slots = task.restock_times ? String(task.restock_times).split(',').map(item => item.trim()).filter(Boolean) : []
-  const rule = task.exchange_rule || task.exchange_account
-  const ruleTimes = [rule?.exchange_time_1, rule?.exchange_time_2].filter(Boolean).map(value => formatTime(value))
-  const time = slots.length > 1 ? slots.map(item => item.slice(0, 5)).join(' / ') : task.scheduled_exchange_time ? formatTime(task.scheduled_exchange_time) : slots[0]?.slice(0, 5) || ruleTimes.join(' / ') || '规则时间'
-  return `${time} · 每天`
+  const times = exchangeTaskSlots(task).join(' / ') || '规则时间'
+  const days = task.calendar_policy === 'workday' ? '工作日' : task.calendar_policy === 'holiday' ? '休息日' : '每天'
+  const frequency = task.task_type === 'long_term' ? days : task.max_attempts > 1 ? `最多 ${task.max_attempts} 场` : '仅一次'
+  return `${times} · ${frequency}`
 }
 
-const formatNextRun = (value?: string) => {
-  if (!value) return '-'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return `${date.getMonth() + 1}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+const nextRunLabel = (task: ExchangeTask) => {
+  if (task.status !== 'pending' || task.outcome === 'unknown') return '-'
+  return props.paused ? '抢兑已暂停' : formatExchangeDateTime(task.next_run_at)
+}
+
+const scheduleNote = (task: ExchangeTask) => {
+  const slot = exchangeMinute(task.product?.restock_time)
+  return task.status === 'pending' && slot && !exchangeTaskSlots(task).includes(slot)
+    ? `计划未包含商品参考场次 ${slot}` : ''
 }
 
 const formatTaskProgress = (task: ExchangeTask) => {
@@ -371,7 +379,7 @@ const isTerminalTaskStatus = (status?: string) => (
   status === 'completed' || status === 'cancelled' || status === 'canceled'
 )
 const canExecute = (task: ExchangeTask) => {
-  if (!canManage(task) || task.status === 'running' || task.outcome === 'unknown' || task.outcome === 'accepted' || isTerminalTaskStatus(String(task.status))) return false
+  if (props.paused || !canManage(task) || task.status === 'running' || task.outcome === 'unknown' || task.outcome === 'accepted' || isTerminalTaskStatus(String(task.status))) return false
   return formatExchangeResult(task.last_result, undefined, task.outcome).type !== 'success'
 }
 </script>
@@ -388,6 +396,8 @@ const canExecute = (task: ExchangeTask) => {
 .tag-stack { display: flex; flex-wrap: wrap; gap: 6px; }
 .tag-stack.center { justify-content: center; }
 .task-schedule { color: #334155; font-size: 13px; line-height: 1.55; word-break: break-word; }
+.schedule-note { display: block; color: #b45309; font-size: 12px; }
+.schedule-note:empty { display: none; }
 .text-gray { color: #94a3b8; }
 .result-heading { min-width: 0; display: flex; align-items: flex-start; gap: 8px; }
 .result-heading :deep(.el-tag) { flex: 0 0 auto; }

@@ -2,7 +2,7 @@
   <div class="task-manager">
     <div class="task-toolbar">
       <div class="task-toolbar-tip">
-        可直接选择云盘账号和商品创建抢兑任务
+        抢兑时间均为北京时间。单次任务只执行最近一场，长期任务按计划持续执行。
       </div>
       <div class="task-toolbar-actions">
         <el-button @click="resetFilters">
@@ -81,6 +81,7 @@
     <ExchangeTaskList
       :is-mobile="isMobile"
       :tasks="tasks"
+      :paused="paused"
       :is-admin="isAdmin"
       :current-user-id="currentUserId"
       @execute="$emit('execute', $event)"
@@ -100,6 +101,7 @@ defineProps<{
   isMobile: boolean
   tasks: ExchangeTask[]
   isAdmin?: boolean
+  paused?: boolean
   currentUserId?: number
 }>()
 

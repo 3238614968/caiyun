@@ -30,7 +30,6 @@
           :prefix-icon="Search"
           class="search-input"
           aria-label="搜索商品名称"
-          @change="$emit('search')"
         />
 
         <div
@@ -54,6 +53,7 @@
           </el-radio-group>
         </div>
       </div>
+      <span class="filter-hint">库存和场次来自最近一次同步（北京时间），实际余量和兑换资格以活动页为准。</span>
     </div>
 
     <div
@@ -61,31 +61,12 @@
       class="product-grid"
       aria-label="正在加载商品"
     >
-      <el-skeleton
+      <div
         v-for="item in 6"
         :key="item"
-        animated
         class="product-skeleton"
-      >
-        <template #template>
-          <el-skeleton-item
-            variant="image"
-            class="skeleton-picture"
-          />
-          <el-skeleton-item
-            variant="h3"
-            style="width: 70%; margin-top: 18px"
-          />
-          <el-skeleton-item
-            variant="text"
-            style="width: 45%; margin-top: 10px"
-          />
-          <el-skeleton-item
-            variant="button"
-            style="width: 100%; margin-top: 24px"
-          />
-        </template>
-      </el-skeleton>
+        aria-hidden="true"
+      />
     </div>
     <el-alert
       v-else-if="error && products.length === 0"
@@ -129,7 +110,7 @@
         :product="product"
         :image-source="getProductImageSource(product)"
         :is-mobile="isMobile"
-        :immediate-enabled="!!exchangeConfig?.immediate_exchange_enabled"
+        :immediate-enabled="!!exchangeConfig?.enabled && exchangeConfig.immediate_exchange_enabled"
         :busy="busyProductId === product.id"
         @reserve="$emit('reserve', product)"
         @immediate="$emit('immediate', product)"
@@ -141,7 +122,7 @@
 
 <script setup lang="ts">
 import { Search } from '@element-plus/icons-vue'
-import type { ExchangeConfig } from '@/api/exchange'
+import type { ExchangeConfigPublic } from '@/api/exchange'
 import type { ProductImageSource } from '@/utils/product-image'
 import ProductCard from '@/components/exchange/ProductCard.vue'
 
@@ -152,7 +133,7 @@ defineProps<{
   isMobile: boolean
   products: any[]
   categories: string[]
-  exchangeConfig: ExchangeConfig | null
+  exchangeConfig: ExchangeConfigPublic | null
   loading?: boolean
   error?: string
   busyProductId?: number | null
@@ -160,7 +141,6 @@ defineProps<{
 }>()
 
 defineEmits<{
-  search: []
   retry: []
   reserve: [product: any]
   immediate: [product: any]
@@ -185,8 +165,17 @@ const clearFilters = () => { keyword.value = ''; category.value = '' }
 .product-grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(248px,1fr)); gap:18px; }
 .product-grid.mobile-grid { grid-template-columns:1fr; }
 .product-grid { position: relative; }
-.product-skeleton { padding: 18px; border: 1px solid #e4e9f1; border-radius: 12px; background: #fff; }
-.skeleton-picture { width: 100%; height: 150px; border-radius: 8px; }
+.product-skeleton {
+  height: 270px;
+  border: 1px solid #e4e9f1;
+  border-radius: 12px;
+  background:
+    linear-gradient(#eef2f7 0 0) top / 100% 140px,
+    linear-gradient(#eef2f7 0 0) 14px 160px / 65% 16px,
+    linear-gradient(#eef2f7 0 0) 14px 188px / 42% 12px,
+    linear-gradient(#eef2f7 0 0) center bottom 14px / calc(100% - 28px) 36px white;
+  background-repeat: no-repeat;
+}
 .product-list-enter-active { transition: opacity var(--motion-standard), transform var(--motion-standard) var(--ease-enter); }
 .product-list-enter-from { opacity: 0; transform: translateY(6px); }
 .product-list-move { transition: transform var(--motion-surface) var(--ease-standard); }

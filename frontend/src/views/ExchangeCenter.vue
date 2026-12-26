@@ -10,6 +10,14 @@
     />
 
     <div class="content">
+      <el-alert
+        v-if="exchangeConfig?.enabled === false"
+        class="exchange-paused"
+        type="warning"
+        show-icon
+        :closable="false"
+        title="抢兑已暂停，已保存的任务不会自动执行。请联系管理员开启抢兑。"
+      />
       <!-- 选项卡 -->
       <el-tabs
         v-model="activeTab"
@@ -32,8 +40,7 @@
             :error="productsError"
             :busy-product-id="busyProductId"
             @retry="loadProducts"
-            @search="handleSearch"
-            @reserve="handleReserveProduct"
+            @reserve="showCreateTaskDialog($event, 'long_term')"
             @immediate="handleImmediateExchange"
             @create-task="showCreateTaskDialog"
           />
@@ -64,6 +71,7 @@
             v-model:filters="taskFilters"
             :is-mobile="isMobile"
             :tasks="filteredTasks"
+            :paused="exchangeConfig?.enabled === false"
             :is-admin="isAdmin"
             :current-user-id="authStore.user?.id || 0"
             @add="showCreateTaskDialog()"
@@ -87,11 +95,11 @@
       v-model="taskDialogVisible"
       v-model:form="taskForm"
       :is-mobile="isMobile"
-      :selected-product="selectedProduct"
       :accounts="accounts"
       :products="products"
       :user-accounts="userAccounts"
       :user-accounts-loading="userAccountsLoading"
+      :paused="exchangeConfig?.enabled === false"
       :submitting="taskSubmitting"
       @submit="submitCreateTask"
     />
@@ -156,7 +164,7 @@ import {
   deleteExchangeTask,
   executeExchangeTask,
   getExchangeConfigPublic,
-  type ExchangeConfig,
+  type ExchangeConfigPublic,
   type ExchangeRule,
   type ExchangeTask,
   type Product
@@ -168,7 +176,6 @@ import { useExchangeForms } from '@/composables/exchange/useExchangeForms'
 import { useExchangeDisplay } from '@/composables/exchange/useExchangeDisplay'
 import { useExchangeTaskFilters } from '@/composables/exchange/useExchangeTaskFilters'
 import { useExchangeTaskActions } from '@/composables/exchange/useExchangeTaskActions'
-import { createExchangeReservationPreset } from '@/composables/exchange/useExchangeReservationPreset'
 import { operationQueuedMessage } from '@/api/operation'
 import ProductGallery from '@/components/exchange/ProductGallery.vue'
 import ExchangeHeader from '@/components/exchange/ExchangeHeader.vue'
@@ -184,7 +191,7 @@ import ExchangeRewardsPanel from '@/components/exchange/ExchangeRewardsPanel.vue
 const activeTab = ref('products')
 const searchKeyword = ref('')
 const currentCategory = ref('')
-const exchangeConfig = ref<ExchangeConfig | null>(null)
+const exchangeConfig = ref<ExchangeConfigPublic | null>(null)
 const categories = ref<string[]>([])
 const products = ref<Product[]>([])
 const { loading: productsLoading, execute: latestProductsRequest } = useLatestRequest()
@@ -404,16 +411,12 @@ const searchAccounts = async (keyword: string) => {
   }
 }
 
-const handleSearch = () => {
-  // 搜索已在前端完成，无需额外请求
-}
-
-const prepareTaskWithFeedback = async (product: Product | undefined, type: 'fixed' | 'long_term', attempts: number) => {
+const prepareTaskWithFeedback = async (product: Product | undefined, type: 'fixed' | 'long_term') => {
   if (preparingTask.value) return false
   const trigger = document.activeElement
   preparingTask.value = true
   busyProductId.value = product?.id ?? null
-  try { return await prepareTaskForm(product, type, attempts) }
+  try { return await prepareTaskForm(product, type) }
   finally {
     preparingTask.value = false
     busyProductId.value = null
@@ -424,8 +427,8 @@ const prepareTaskWithFeedback = async (product: Product | undefined, type: 'fixe
   }
 }
 
-const showCreateTaskDialog = async (product?: Product) => {
-  const prepared = await prepareTaskWithFeedback(product, 'fixed', 1)
+const showCreateTaskDialog = async (product?: Product, type: 'fixed' | 'long_term' = 'fixed') => {
+  const prepared = await prepareTaskWithFeedback(product, type)
   if (!prepared) return
   taskDialogVisible.value = true
 }
@@ -464,23 +467,14 @@ const showAddAccountDialog = async () => {
 
 const loadExchangeConfig = async () => {
   try {
-    const res = await getExchangeConfigPublic()
-    exchangeConfig.value = {
-      enabled: res.enabled,
-      immediate_exchange_enabled: res.immediate_exchange_enabled,
-      auto_update_products: false,
-      concurrency: 10,
-      exchange_monthly_enabled: false,
-      exchange_time: '00:00',
-      monthly_prize_id: ''
-    }
+    exchangeConfig.value = await getExchangeConfigPublic()
   } catch (error: any) {
     console.error('加载兑换配置失败：', error.message)
   }
 }
 
 const handleImmediateExchange = async (product: Product) => {
-  const prepared = await prepareTaskWithFeedback(product, 'fixed', 1)
+  const prepared = await prepareTaskWithFeedback(product, 'fixed')
   if (!prepared) return
 
   if (getTaskAccountCount() > 1) {
@@ -490,7 +484,7 @@ const handleImmediateExchange = async (product: Product) => {
 
   try {
     await ElMessageBox.confirm(
-      `确定要立即兑换 "${product.prize_name}" 吗？`,
+      `确定现在兑换「${product.prize_name}」吗？本次会立即提交，不等到开抢时间。`,
       '确认兑换',
       {
         confirmButtonText: '确定',
@@ -504,16 +498,6 @@ const handleImmediateExchange = async (product: Product) => {
       console.error('立即兑换确认失败：', error)
     }
   }
-}
-
-// 预定商品（创建长期抢兑任务）
-const handleReserveProduct = async (product: Product) => {
-  const preset = createExchangeReservationPreset(product)
-  const prepared = await prepareTaskWithFeedback(product, 'long_term', 10)
-  if (!prepared) return
-
-  taskForm.value.restock_times = preset.restockTimes
-  taskDialogVisible.value = true
 }
 
 const submitCreateTask = async () => {
@@ -679,6 +663,7 @@ onUnmounted(() => {
 <style scoped>
 .exchange-center { padding: clamp(12px, 2vw, 24px); max-width: 1680px; margin: 0 auto; }
 .content { background: rgba(255,255,255,.74); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); border-radius:24px; padding: clamp(16px, 2vw, 24px); box-shadow: 0 18px 42px rgba(15, 23, 42, .1); border:1px solid rgba(255,255,255,.76); }
+.exchange-paused { margin-bottom: 12px; }
 .exchange-tabs { min-height:0; }
 .exchange-tabs :deep(.el-tabs__header) { margin:0 0 18px; }
 .exchange-tabs :deep(.el-tabs__nav-wrap) { overflow-x:auto; scrollbar-width:none; }

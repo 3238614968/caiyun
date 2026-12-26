@@ -63,6 +63,23 @@ func TestRunEmbeddedMySQLIntegrationAppliesAndTracksVersions(t *testing.T) {
 	if err := schemaRepo.WithContext(context.Background()).ValidateCriticalSchema(); err != nil {
 		t.Fatalf("ValidateCriticalSchema with context error: %v", err)
 	}
+	t.Run("product restock time follows the latest catalog", func(t *testing.T) {
+		products := repository.NewProductRepository(db)
+		for _, slot := range []string{"16:00", "00:00", ""} {
+			item := &models.Product{PrizeID: "slot-test", PrizeName: "slot-test", RestockTime: slot}
+			if _, _, _, _, _, err := products.ReplaceProducts([]*models.Product{item}); err != nil {
+				t.Fatal(err)
+			}
+			product, err := products.GetByPrizeID(item.PrizeID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if product.RestockTime != slot {
+				t.Fatalf("restock time = %q, want %q", product.RestockTime, slot)
+			}
+		}
+	})
+
 	// Exercise migration 024 itself: an AutoMigrate-only fixture previously
 	// omitted this FK and missed scheduled monthly receipts using fake IDs.
 	receipts := repository.NewExchangeReceiptRepository(db)

@@ -1,5 +1,27 @@
 import { expect, it } from 'vitest'
-import { normalizeExchangeSchedule, normalizeExchangeTime } from './exchange-schedule'
+import type { ExchangeTask } from '@/api/exchange'
+import { exchangeTaskSlots, formatExchangeDateTime, nextExchangeSlotLabel, normalizeExchangeSchedule, normalizeExchangeTime } from './exchange-schedule'
+
+it('previews the next future slot in Beijing, including midnight and rollover', () => {
+  const times = ['16:00:00', '00:00:00', '10:00:00']
+  expect(nextExchangeSlotLabel(times, new Date('2026-12-27T07:59:59Z'))).toBe('今天 16:00')
+  expect(nextExchangeSlotLabel(times, new Date('2026-12-27T08:00:00Z'))).toBe('明天 00:00')
+  expect(nextExchangeSlotLabel(times, new Date('2026-12-27T16:00:00Z'))).toBe('今天 10:00')
+  expect(nextExchangeSlotLabel([], new Date())).toBe('')
+  expect(formatExchangeDateTime('2026-12-27T16:00:00Z')).toContain('00:00')
+  expect(formatExchangeDateTime('invalid')).toBe('-')
+})
+
+it('uses the same task and rule slot precedence as the worker', () => {
+  const task = { exchange_account: { exchange_time_1: '10:00:00', exchange_time_2: '16:00:00' } } as ExchangeTask
+  expect(exchangeTaskSlots(task)).toEqual(['10:00', '16:00'])
+  task.restock_times = '10:30:00'
+  expect(exchangeTaskSlots(task)).toEqual(['10:30'])
+  task.scheduled_exchange_time = '17:51:00'
+  expect(exchangeTaskSlots(task)).toEqual(['17:51'])
+  task.restock_times = '16:30:00，10:00:00'
+  expect(exchangeTaskSlots(task)).toEqual(['10:00', '16:30'])
+})
 
 it('normalizes one daily slot', () => {
   expect(normalizeExchangeSchedule({ restock_times: ['17:51'] })).toEqual({

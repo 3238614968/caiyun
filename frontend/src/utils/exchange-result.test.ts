@@ -13,6 +13,13 @@ describe('formatExchangeResult', () => {
     expect(formatExchangeResult('兑换成功 | build=Token修复 commit=fixture built_at=unknown', 'success').label).toBe('兑换成功')
     expect(formatExchangeResult('兑换资格查询失败，未提交兑换: code=505', 'failed').label).toBe('资格查询失败')
   })
+  it('distinguishes public API rejection messages from stock and eligibility failures', () => {
+    expect(formatExchangeResult('库存已抢完').type).toBe('warning')
+    expect(formatExchangeResult('兑换条件未满足：需开启自动备份').label).toBe('兑换资格未满足')
+    expect(formatExchangeResult('活动验证未通过，请稍后重试').label).toBe('活动验证未通过')
+    expect(formatExchangeResult('活动验证未通过，请稍后重试', 'failed', 'unknown').label).toBe('结果待核对')
+  })
+
   it('keeps the upstream GK rejection distinct from solver success', () => {
     expect(formatExchangeResult('活动异常 Error Code：GK | code=610 | offset=18', 'failed').label).toBe('活动服务拒绝（610/GK）')
   })

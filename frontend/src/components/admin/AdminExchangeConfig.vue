@@ -93,12 +93,11 @@
               <span class="form-hint">启用后自动兑换月卡</span>
             </el-form-item>
             <el-form-item label="自动兑换时间">
-              <el-time-picker
-                :model-value="config.exchange_time"
-                format="HH:mm"
-                value-format="HH:mm"
-                placeholder="选择时间"
-                class="wide-control"
+              <el-input
+                type="time"
+                step="60"
+                aria-label="自动兑换时间"
+                :model-value="config.exchange_time?.slice(0, 5)"
                 @update:model-value="updateString('exchange_time', $event)"
               />
             </el-form-item>

@@ -60,24 +60,14 @@
             {{ product.category }}
           </el-tag>
           <span class="product-price">
-            <svg
-              class="cloud-icon"
-              viewBox="0 0 24 24"
-              fill="currentColor"
-              xmlns="http://www.w3.org/2000/svg"
-            >
-              <path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z" />
-            </svg>
+            <el-icon><Cloudy /></el-icon>
             <span class="price-value">{{ product.p_order }}</span>
           </span>
         </div>
 
         <div class="product-stock">
           <div class="stock-header">
-            <span class="stock-label">
-              <el-icon><Box /></el-icon>
-              库存
-            </span>
+            <span>同步库存</span>
             <span
               class="stock-value"
               :class="{ low: product.daily_remainder_count <= 10, empty: product.daily_remainder_count === 0 }"
@@ -92,18 +82,39 @@
             :show-text="false"
             class="stock-progress"
           />
+          <div class="stock-note">
+            <span>{{ referenceTime ? `参考场次 ${referenceTime}` : '场次未提供' }}</span>
+            <span v-if="product.last_stock_check">{{ formatExchangeDateTime(product.last_stock_check) }} 同步</span>
+          </div>
         </div>
 
-        <el-button
-          :type="actionType"
-          class="exchange-btn"
-          :loading="busy"
-          :aria-label="`${actionText}：${product.prize_name}`"
-          :size="isMobile ? 'small' : 'default'"
-          @click="handleAction"
+        <div
+          v-loading="!!busy"
+          class="exchange-actions"
+          :aria-busy="busy"
         >
-          {{ actionText }}
-        </el-button>
+          <el-button
+            :type="isSoldOut ? 'warning' : 'primary'"
+            class="exchange-btn"
+            :disabled="busy"
+            :aria-label="`${isSoldOut ? '预定' : '定时抢兑'}：${product.prize_name}`"
+            :size="isMobile ? 'small' : 'default'"
+            @click="isSoldOut ? emit('reserve', product) : emit('createTask', product)"
+          >
+            {{ isSoldOut ? '预定' : '定时抢兑' }}
+          </el-button>
+          <el-button
+            v-if="!isSoldOut && immediateEnabled"
+            type="success"
+            class="exchange-btn"
+            :disabled="busy"
+            :aria-label="`立即兑换：${product.prize_name}`"
+            :size="isMobile ? 'small' : 'default'"
+            @click="emit('immediate', product)"
+          >
+            立即兑换
+          </el-button>
+        </div>
       </div>
     </div>
   </el-card>
@@ -111,9 +122,10 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Box, Present } from '@element-plus/icons-vue'
+import { Cloudy, Present } from '@element-plus/icons-vue'
 import type { Product } from '@/api/exchange'
 import type { ProductImageSource } from '@/utils/product-image'
+import { exchangeMinute, formatExchangeDateTime } from '@/utils/exchange-schedule'
 
 type ProductWithDailyCount = Product & { daily_count?: number }
 
@@ -147,14 +159,7 @@ const stockStatus = computed(() => {
   if (stockPercentage.value <= 50) return 'warning'
   return 'success'
 })
-const actionType = computed(() => {
-  if (isSoldOut.value) return 'warning'
-  return props.immediateEnabled ? 'success' : 'primary'
-})
-const actionText = computed(() => {
-  if (isSoldOut.value) return '预定'
-  return props.immediateEnabled ? '立即兑换' : '立即抢兑'
-})
+const referenceTime = computed(() => exchangeMinute(props.product.restock_time))
 
 const handleProductImageError = (event: Event) => {
   const image = event.target as HTMLImageElement | null
@@ -167,18 +172,6 @@ const handleProductImageError = (event: Event) => {
       image.style.display = 'none'
     }
   }
-}
-
-const handleAction = () => {
-  if (isSoldOut.value) {
-    emit('reserve', props.product)
-    return
-  }
-  if (props.immediateEnabled) {
-    emit('immediate', props.product)
-    return
-  }
-  emit('createTask', props.product)
 }
 </script>
 
@@ -279,6 +272,8 @@ const handleAction = () => {
 }
 
 .product-content.mobile {
+  min-width: 0;
+  flex: 1;
   gap: 8px;
 }
 
@@ -316,12 +311,6 @@ const handleAction = () => {
   border: 1px solid rgba(191, 219, 254, .9);
 }
 
-.cloud-icon {
-  width: 16px;
-  height: 16px;
-  color: #409eff;
-}
-
 .product-stock {
   display: flex;
   flex-direction: column;
@@ -331,21 +320,17 @@ const handleAction = () => {
   border-radius: 14px;
   background: rgba(248, 250, 252, .84);
   border: 1px solid rgba(226, 232, 240, .8);
+  font-size: 12px;
+  color: #64748b;
 }
 
-.stock-header {
+.stock-header,
+.stock-note {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 12px;
-}
-
-.stock-label {
-  display: inline-flex;
-  align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
-  font-size: 12px;
-  color: #64748b;
 }
 
 .stock-value {
@@ -367,8 +352,20 @@ const handleAction = () => {
   overflow: hidden;
 }
 
-.exchange-btn {
-  width: 100%;
+.stock-note span:first-child {
+  color: #334155;
+  font-weight: 600;
+}
+
+.exchange-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.exchange-actions .exchange-btn {
+  flex: 1 1 86px;
+  margin: 0;
   min-height: 40px;
   border-radius: 14px;
   font-weight: 700;
