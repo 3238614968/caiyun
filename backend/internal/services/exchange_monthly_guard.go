@@ -5,6 +5,7 @@ import (
 	"caiyun/internal/repository"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 )
@@ -14,10 +15,16 @@ type exchangeMonthlySeries struct {
 	Label string
 }
 
-type monthlySeriesGuardResult struct {
-	skip   bool
-	reason string
+type monthlySeriesGuardKey struct {
+	scope  repository.ExchangeRecordScope
+	series string
 }
+
+const monthlyGuardScopeBatchSize = 100
+
+var exchangeSeriesTextReplacer = strings.NewReplacer(
+	" ", "", "\t", "", "\r", "", "\n", "", "　", "", "-", "", "_", "",
+)
 
 func exchangeMonthlyWindow(now time.Time) (time.Time, time.Time) {
 	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
@@ -84,17 +91,7 @@ func exchangeCategoryMonthlySeries(category string) exchangeMonthlySeries {
 }
 
 func normalizeExchangeSeriesText(text string) string {
-	text = strings.TrimSpace(strings.ToLower(text))
-	replacer := strings.NewReplacer(
-		" ", "",
-		"\t", "",
-		"\r", "",
-		"\n", "",
-		"　", "",
-		"-", "",
-		"_", "",
-	)
-	return replacer.Replace(text)
+	return exchangeSeriesTextReplacer.Replace(strings.TrimSpace(strings.ToLower(text)))
 }
 
 func isExchangeMonthlySeriesLockMessage(message string) bool {
@@ -124,7 +121,8 @@ func isExchangeMonthlySeriesLockMessage(message string) bool {
 		"重复兑奖",
 	}
 	for _, pattern := range patterns {
-		if strings.Contains(msg, normalizeExchangeSeriesText(pattern)) {
+		// These fixed markers are already normalized.
+		if strings.Contains(msg, pattern) {
 			return true
 		}
 	}
@@ -174,7 +172,9 @@ func shouldSkipExchangeMonthlySeries(
 	}
 
 	start, end := exchangeMonthlyWindow(now)
-	records, err := recordRepo.FindByAccountInPeriod(task.UserID, task.ExchangeAccountID, start, end)
+	records, err := recordRepo.FindMonthlyGuardRecords([]repository.ExchangeRecordScope{
+		{UserID: task.UserID, RuleID: task.ExchangeAccountID},
+	}, start, end)
 	if err != nil {
 		return false, "", err
 	}
@@ -184,30 +184,9 @@ func shouldSkipExchangeMonthlySeries(
 			continue
 		}
 
-		recordProduct := exchangeRecordProductSnapshot(productRepo, record)
-		recordSeries := exchangeMonthlySeriesForProduct(recordProduct, record.PrizeName)
-		if recordSeries.Key != taskSeries.Key {
-			continue
+		if exchangeMonthlySeriesForProduct(record.Product, record.PrizeName).Key == taskSeries.Key {
+			return true, monthlySeriesBlockReason(task, taskSeries, record, end), nil
 		}
-
-		label := taskSeries.Label
-		if label == "" {
-			label = recordSeries.Label
-		}
-		if label == "" {
-			label = task.PrizeName
-		}
-		sourceName := strings.TrimSpace(record.PrizeName)
-		if sourceName == "" {
-			sourceName = task.PrizeName
-		}
-		reason := fmt.Sprintf("本月%s已锁定（%s：%s），跳过至 %s 后再尝试",
-			label,
-			sourceName,
-			exchangeRecordLockReason(record),
-			end.Format("2006-01-02"),
-		)
-		return true, reason, nil
 	}
 
 	return false, "", nil
@@ -279,22 +258,17 @@ func exchangeTaskProductSnapshot(productRepo *repository.ProductRepository, task
 	return product
 }
 
-func exchangeRecordProductSnapshot(productRepo *repository.ProductRepository, record *models.ExchangeRecord) *models.Product {
-	if record == nil {
-		return nil
+func monthlySeriesBlockReason(task *models.ExchangeTask, series exchangeMonthlySeries, record *models.ExchangeRecord, end time.Time) string {
+	label := series.Label
+	if label == "" {
+		label = task.PrizeName
 	}
-	if record.Product != nil && record.Product.ID > 0 {
-		return record.Product
+	sourceName := strings.TrimSpace(record.PrizeName)
+	if sourceName == "" {
+		sourceName = task.PrizeName
 	}
-	if productRepo == nil || record.ProductID == 0 {
-		return nil
-	}
-	product, err := productRepo.GetByID(record.ProductID)
-	if err != nil {
-		return nil
-	}
-	record.Product = product
-	return product
+	return fmt.Sprintf("本月%s已锁定（%s：%s），跳过至 %s 后再尝试",
+		label, sourceName, exchangeRecordLockReason(record), end.Format("2006-01-02"))
 }
 
 func (s *ExchangeService) monthlySeriesSkipReason(task *models.ExchangeTask) (bool, string) {
@@ -320,55 +294,81 @@ func (s *ExchangeScheduler) filterTasksByMonthlySeriesGuard(slot string, tasks [
 		return tasks
 	}
 
-	filtered := make([]*models.ExchangeTask, 0, len(tasks))
-	cache := make(map[string]monthlySeriesGuardResult)
-	scheduledSeries := make(map[string]string)
-
+	type candidate struct {
+		task   *models.ExchangeTask
+		series exchangeMonthlySeries
+		key    monthlySeriesGuardKey
+	}
+	candidates := make([]candidate, 0, len(tasks))
+	scopes := make([]repository.ExchangeRecordScope, 0, len(tasks))
+	seenScopes := make(map[repository.ExchangeRecordScope]bool)
 	for _, task := range tasks {
 		if task == nil {
 			continue
 		}
+		series := exchangeMonthlySeriesForProduct(exchangeTaskProductSnapshot(s.productRepo, task), task.PrizeName)
+		scope := repository.ExchangeRecordScope{UserID: task.UserID, RuleID: task.ExchangeAccountID}
+		candidates = append(candidates, candidate{task: task, series: series, key: monthlySeriesGuardKey{scope: scope, series: series.Key}})
+		if series.Key != "" && !seenScopes[scope] {
+			seenScopes[scope] = true
+			scopes = append(scopes, scope)
+		}
+	}
 
-		taskProduct := exchangeTaskProductSnapshot(s.productRepo, task)
-		series := exchangeMonthlySeriesForProduct(taskProduct, task.PrizeName)
-		if series.Key == "" {
+	// This index lives only for this batch. Every task still rechecks records
+	// and acquires its distributed monthly lock immediately before execution.
+	start, end := exchangeMonthlyWindow(time.Now())
+	locked := make(map[monthlySeriesGuardKey]*models.ExchangeRecord)
+	if s.exchangeRecordRepo != nil {
+		for batch := range slices.Chunk(scopes, monthlyGuardScopeBatchSize) {
+			records, err := s.exchangeRecordRepo.WithContext(s.executionContext()).FindMonthlyGuardRecords(batch, start, end)
+			if err != nil {
+				log.Printf("【抢兑月度保护】%s 批量查询本月记录失败，保留执行前复核: %v", slot, err)
+				continue
+			}
+			for _, record := range records {
+				if !exchangeRecordLocksMonthlySeries(record) {
+					continue
+				}
+				series := exchangeMonthlySeriesForProduct(record.Product, record.PrizeName)
+				key := monthlySeriesGuardKey{
+					scope: repository.ExchangeRecordScope{UserID: record.UserID, RuleID: record.ExchangeAccountID}, series: series.Key,
+				}
+				if locked[key] == nil {
+					locked[key] = record // newest matching receipt, as in the per-task guard
+				}
+			}
+		}
+	}
+
+	filtered := make([]*models.ExchangeTask, 0, len(candidates))
+	scheduledSeries := make(map[monthlySeriesGuardKey]string)
+	for _, item := range candidates {
+		task := item.task
+		if item.series.Key == "" {
 			filtered = append(filtered, task)
 			continue
 		}
-
-		cacheKey := fmt.Sprintf("%d:%d:%s", task.UserID, task.ExchangeAccountID, series.Key)
-		if scheduledPrize, exists := scheduledSeries[cacheKey]; exists {
+		if scheduledPrize, exists := scheduledSeries[item.key]; exists {
 			reason := fmt.Sprintf("%s 同一账号同系列已安排任务「%s」，跳过「%s」，避免同月重复兑换",
-				slot,
-				scheduledPrize,
-				task.PrizeName,
-			)
-			_, _ = s.exchangeTaskRepo.UpdatePendingLastResult(task.ID, reason)
-			log.Printf("【抢兑月度保护】任务 %d 跳过: %s", task.ID, reason)
+				slot, scheduledPrize, task.PrizeName)
+			s.annotateMonthlySeriesSkip(task, reason)
 			continue
 		}
-
-		result, ok := cache[cacheKey]
-		if !ok {
-			skip, reason, err := shouldSkipExchangeMonthlySeries(s.exchangeRecordRepo, s.productRepo, task, time.Now())
-			if err != nil {
-				log.Printf("【抢兑月度保护】任务 %d 查询本月同系列记录失败，保留执行: %v", task.ID, err)
-				result = monthlySeriesGuardResult{}
-			} else {
-				result = monthlySeriesGuardResult{skip: skip, reason: reason}
-			}
-			cache[cacheKey] = result
-		}
-
-		if result.skip {
-			_, _ = s.exchangeTaskRepo.UpdatePendingLastResult(task.ID, result.reason)
-			log.Printf("【抢兑月度保护】%s 任务 %d 跳过: %s", slot, task.ID, result.reason)
+		if record := locked[item.key]; record != nil {
+			s.annotateMonthlySeriesSkip(task, monthlySeriesBlockReason(task, item.series, record, end))
 			continue
 		}
-
-		scheduledSeries[cacheKey] = task.PrizeName
+		scheduledSeries[item.key] = task.PrizeName
 		filtered = append(filtered, task)
 	}
-
 	return filtered
+}
+
+func (s *ExchangeScheduler) annotateMonthlySeriesSkip(task *models.ExchangeTask, reason string) {
+	// Repeated warm-up checks need not rewrite an unchanged explanation.
+	if s.exchangeTaskRepo != nil && task.LastResult != reason {
+		_, _ = s.exchangeTaskRepo.WithContext(s.executionContext()).UpdatePendingLastResult(task.ID, reason)
+	}
+	log.Printf("【抢兑月度保护】任务 %d 跳过: %s", task.ID, reason)
 }

@@ -33,10 +33,9 @@ type ExchangeScheduler struct {
 	metrics             *monitor.Metrics
 	runningTimeout      time.Duration
 
-	// 抢兑队列
-	preparedQueue []*models.ExchangeTask
-	warmSessions  map[uint]exchangeWarmSession
-	queueMutex    sync.RWMutex
+	// 只缓存预热会话；执行时从数据库读取最新的任务定义。
+	warmSessions map[uint]exchangeWarmSession
+	queueMutex   sync.RWMutex
 
 	// 每副本独立的调度状态：preparedSlots 防止同一场次同时预热，完成后可增量补热；
 	// scheduledFires 防止重复挂定时器，dispatchedTasks 防止精确触发与兜底重复派发。
@@ -178,6 +177,7 @@ func (s *ExchangeScheduler) scheduleLoop() {
 			if s.isStopped() {
 				return
 			}
+			s.pruneWarmSessions(time.Now())
 			s.recoverStaleRunningTasks("ticker")
 		case <-wakeTimer.C:
 			if s.isStopped() {
@@ -438,11 +438,6 @@ func (s *ExchangeScheduler) prepareQueueForSlot(slotStart time.Time) {
 		return
 	}
 
-	s.queueMutex.Lock()
-	// Merge into the shared in-memory queue.
-	s.preparedQueue = mergeExchangeTasks(s.preparedQueue, tasks)
-	s.queueMutex.Unlock()
-
 	if len(newTasks) == 0 {
 		return
 	}
@@ -472,38 +467,18 @@ func (s *ExchangeScheduler) executeExchangeForSlot(slotStart time.Time) {
 	}
 	hour, minute := slotStart.Hour(), slotStart.Minute()
 	slot := fmt.Sprintf("%02d:%02d", hour, minute)
-	now := slotStart
-
-	s.queueMutex.Lock()
-	var tasksToExecute []*models.ExchangeTask
-	var remainingTasks []*models.ExchangeTask
-
-	for _, task := range s.preparedQueue {
-		if taskMatchesExchangeSlot(task, hour, minute, now) {
-			tasksToExecute = append(tasksToExecute, task)
-		} else {
-			remainingTasks = append(remainingTasks, task)
-		}
-	}
-
-	s.preparedQueue = remainingTasks
-	s.queueMutex.Unlock()
 
 	// Refresh pending tasks once at firing so deleted/rescheduled definitions
 	// are not executed from a stale snapshot, and late-created tasks are included.
-	{
-		var err error
-		var skipped []repository.ExchangeTaskScheduleSkip
-		tasksToExecute, skipped, err = s.exchangeTaskRepo.WithContext(s.executionContext()).GetTasksByTimeAtWithSkips(hour, minute, now)
-		if err != nil {
-			log.Printf("【抢兑调度器】补查 %s 抢兑任务失败: %v", slot, err)
-			return
-		}
-		s.reportScheduleSkips(slot, skipped)
-		s.reportScheduleMatched(slot, tasksToExecute)
-		if len(tasksToExecute) == 0 {
-			return
-		}
+	tasksToExecute, skipped, err := s.exchangeTaskRepo.WithContext(s.executionContext()).GetTasksByTimeAtWithSkips(hour, minute, slotStart)
+	if err != nil {
+		log.Printf("【抢兑调度器】补查 %s 抢兑任务失败: %v", slot, err)
+		return
+	}
+	s.reportScheduleSkips(slot, skipped)
+	s.reportScheduleMatched(slot, tasksToExecute)
+	if len(tasksToExecute) == 0 {
+		return
 	}
 
 	tasksToExecute = s.filterTasksByMonthlySeriesGuard(slot, tasksToExecute)

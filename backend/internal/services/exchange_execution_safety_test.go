@@ -129,7 +129,6 @@ func TestSchedulerPauseAfterWarmupPreventsSubmission(t *testing.T) {
 				if err := configs.Set("exchange_enabled", "false"); err != nil {
 					t.Fatal(err)
 				}
-				scheduler.preparedQueue = []*models.ExchangeTask{task}
 				var taskQueries int
 				if err := db.Callback().Query().Before("gorm:query").Register("test:count-task-queries", func(query *gorm.DB) {
 					if query.Statement.Table == "exchange_tasks" {

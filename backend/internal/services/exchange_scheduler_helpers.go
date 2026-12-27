@@ -2,8 +2,6 @@ package services
 
 import (
 	"caiyun/internal/constants"
-	"caiyun/internal/models"
-	"caiyun/internal/repository"
 	"strconv"
 	"strings"
 	"time"
@@ -56,33 +54,6 @@ func schedulerTriggerSeconds() []int {
 	return []int{0, 15, 30, 45}
 }
 
-func mergeExchangeTasks(existing []*models.ExchangeTask, incoming []*models.ExchangeTask) []*models.ExchangeTask {
-	if len(incoming) == 0 {
-		return existing
-	}
-
-	seen := make(map[uint]struct{}, len(existing)+len(incoming))
-	merged := make([]*models.ExchangeTask, 0, len(existing)+len(incoming))
-	for _, task := range existing {
-		if task == nil {
-			continue
-		}
-		seen[task.ID] = struct{}{}
-		merged = append(merged, task)
-	}
-	for _, task := range incoming {
-		if task == nil {
-			continue
-		}
-		if _, ok := seen[task.ID]; ok {
-			continue
-		}
-		seen[task.ID] = struct{}{}
-		merged = append(merged, task)
-	}
-	return merged
-}
-
 func normalizeExchangeSlotTime(value string) string {
 	value = strings.TrimSpace(value)
 	if value == "" {
@@ -95,18 +66,6 @@ func normalizeExchangeSlotTime(value string) string {
 		return parsed.Format("15:04:05")
 	}
 	return value
-}
-
-func taskMatchesExchangeSlot(task *models.ExchangeTask, hour, minute int, now time.Time) bool {
-	if task == nil {
-		return false
-	}
-	if now.IsZero() {
-		now = time.Now()
-	}
-	slot := time.Date(now.Year(), now.Month(), now.Day(), hour, minute, 0, 0, now.Location())
-	ok, _ := repository.ShouldRunExchangeTaskAt(task, slot)
-	return ok
 }
 
 func humanizeExchangePeriod(period string) string {

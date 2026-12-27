@@ -97,6 +97,33 @@ func (r *ExchangeRecordRepository) FindByAccountInPeriod(userID uint, exchangeAc
 	return records, err
 }
 
+// ExchangeRecordScope keeps each rule paired with its owner when reading a slot.
+type ExchangeRecordScope struct {
+	UserID uint
+	RuleID uint
+}
+
+// FindMonthlyGuardRecords reads only the fields needed by the monthly guard.
+// A LEFT JOIN keeps records for removed products (series inferred from name).
+func (r *ExchangeRecordRepository) FindMonthlyGuardRecords(scopes []ExchangeRecordScope, start, end time.Time) ([]*models.ExchangeRecord, error) {
+	if len(scopes) == 0 {
+		return nil, nil
+	}
+	pairs := make([][]any, len(scopes))
+	for i, scope := range scopes {
+		pairs[i] = []any{scope.UserID, scope.RuleID}
+	}
+	var records []*models.ExchangeRecord
+	err := r.db.Select("exchange_records.user_id", "exchange_records.exchange_rule_id", "exchange_records.prize_name",
+		"exchange_records.status", "exchange_records.outcome", "exchange_records.message").
+		Joins("Product", r.db.Select("id", "category")).
+		Where("(exchange_records.user_id, exchange_records.exchange_rule_id) IN ?", pairs).
+		Where("exchange_records.created_at >= ? AND exchange_records.created_at < ?", start, end).
+		Order("exchange_records.created_at DESC, exchange_records.id DESC").
+		Find(&records).Error
+	return records, err
+}
+
 // GetStats 获取统计数据
 func (r *ExchangeRecordRepository) GetStats(userID uint, startTime, endTime time.Time) (successCount, failCount int64, err error) {
 	base := func() *gorm.DB {

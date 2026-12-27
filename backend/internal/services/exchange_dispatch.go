@@ -43,13 +43,14 @@ func (s *ExchangeScheduler) finishPreparingSlot(slot time.Time) {
 func (s *ExchangeScheduler) tasksNeedingWarmup(tasks []*models.ExchangeTask) []*models.ExchangeTask {
 	s.queueMutex.RLock()
 	defer s.queueMutex.RUnlock()
+	now := time.Now()
 	var out []*models.ExchangeTask
 	for _, task := range tasks {
 		if task == nil {
 			continue
 		}
 		entry, ok := s.warmSessions[task.ID]
-		if !ok || entry.prepared == nil || entry.accountID != task.ExchangeAccount.AccountID || time.Now().After(entry.expiresAt) {
+		if !ok || entry.prepared == nil || entry.accountID != task.ExchangeAccount.AccountID || !now.Before(entry.expiresAt) {
 			out = append(out, task)
 			continue
 		}
