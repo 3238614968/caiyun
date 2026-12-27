@@ -117,7 +117,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.26.12'
+          go-version: '1.27.5'
           cache-dependency-path: backend/go.sum
 
       - name: Unit tests
@@ -161,7 +161,11 @@ jobs:
           CAIYUN_TEST_MYSQL_ADDR: 127.0.0.1:3306
           CAIYUN_TEST_MYSQL_USER: root
           CAIYUN_TEST_MYSQL_PASSWORD: caiyun_root_test
-        run: go test ./internal/services -run '^TestExchangeMonthlyGuardMySQLIntegration$' -count=1
+        run: |
+          for prepared in 0 1; do
+            CAIYUN_EXCHANGE_MYSQL_PREPARED="$prepared" \
+              go test ./internal/services -run '^TestExchangeMonthlyGuardMySQL' -count=1
+          done
 
       - name: Operation MySQL/Redis cancel and replay race integration
         env:
@@ -210,17 +214,19 @@ jobs:
 
       - name: Install govulncheck (pinned)
         env:
-          GOTOOLCHAIN: auto
-        run: go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          GOTOOLCHAIN: local
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
       - name: Vulnerability scan
         env:
           GOTOOLCHAIN: local
         run: |
-          if out=$(govulncheck ./... 2>&1); then
+          if out=$(govulncheck -scan=symbol ./... 2>&1); then
             printf '%s\n' "$out" | tail -n 3
           else
-            printf '%s\n' "$out" | tail -n 12 | while IFS= read -r l; do echo "::error::${l}"; done
+            # Preserve the failure cause, not only the end of a goroutine dump.
+            printf '%s\n' "$out"
+            printf '%s\n' "$out" | head -n 12 | while IFS= read -r l; do echo "::error::${l}"; done
             exit 1
           fi
 
@@ -238,6 +244,72 @@ jobs:
             exit 1
           fi
 
+  mariadb-compat:
+    name: MariaDB compatibility (${{ matrix.mariadb }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mariadb: ['10.11', '12.3']
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      mariadb:
+        image: mariadb:${{ matrix.mariadb }}
+        env:
+          MARIADB_ROOT_PASSWORD: caiyun_root_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      GOTOOLCHAIN: local
+      CGO_ENABLED: '0'
+      CAIYUN_MYSQL_INTEGRATION: '1'
+      CAIYUN_EXCHANGE_MYSQL_PERF: '1'
+      CAIYUN_TEST_MYSQL_ADDR: 127.0.0.1:3306
+      CAIYUN_TEST_MYSQL_USER: root
+      CAIYUN_TEST_MYSQL_PASSWORD: caiyun_root_test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: backend/go.sum
+      - name: Database connection settings
+        run: go test ./pkg/database -count=1 -timeout=1m
+      - name: MariaDB migrations and critical schema
+        run: go test ./internal/dbmigrate -run MySQLIntegration -count=1 -timeout=3m
+      - name: MariaDB guard projection and driver boundary values
+        run: |
+          for prepared in 0 1; do
+            CAIYUN_EXCHANGE_MYSQL_PREPARED="$prepared" \
+              go test ./internal/services -run '^TestExchangeMonthlyGuardMySQL' -count=1 -timeout=3m
+          done
+      - name: MariaDB/Redis cancel and replay race integration
+        env:
+          CGO_ENABLED: '1'
+          CAIYUN_OPERATION_INTEGRATION: '1'
+          CAIYUN_TEST_REDIS_ADDR: 127.0.0.1:6379
+          CAIYUN_TEST_REDIS_DB: '15'
+        run: go test -race ./internal/services -run OperationMySQLRedisIntegration -count=1 -timeout=3m
+
   windows-release:
     name: Windows package-release smoke test
     runs-on: windows-latest
@@ -251,7 +323,7 @@ jobs:
 
         uses: actions/setup-go@v5
         with:
-          go-version: '1.26.12'
+          go-version: '1.27.5'
           cache-dependency-path: backend/go.sum
 
       - name: Setup Node.js
@@ -519,7 +591,7 @@ jobs:
 
         uses: actions/setup-go@v5
         with:
-          go-version: '1.26.12'
+          go-version: '1.27.5'
           cache-dependency-path: backend/go.sum
 
       - name: Setup Node.js
