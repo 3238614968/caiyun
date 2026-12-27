@@ -214,17 +214,19 @@ jobs:
 
       - name: Install govulncheck (pinned)
         env:
-          GOTOOLCHAIN: auto
-        run: go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          GOTOOLCHAIN: local
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
       - name: Vulnerability scan
         env:
           GOTOOLCHAIN: local
         run: |
-          if out=$(govulncheck ./... 2>&1); then
+          if out=$(govulncheck -scan=symbol ./... 2>&1); then
             printf '%s\n' "$out" | tail -n 3
           else
-            printf '%s\n' "$out" | tail -n 12 | while IFS= read -r l; do echo "::error::${l}"; done
+            # Preserve the failure cause, not only the end of a goroutine dump.
+            printf '%s\n' "$out"
+            printf '%s\n' "$out" | head -n 12 | while IFS= read -r l; do echo "::error::${l}"; done
             exit 1
           fi
 
