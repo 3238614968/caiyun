@@ -274,7 +274,8 @@ func BenchmarkExchangeMySQLSlotGuard(b *testing.B) {
 				queries, rows := 0, int64(0)
 				var statement string
 				var variables []any
-				if err := db.Callback().Query().After("gorm:query").Register("test:real-exchange-perf", func(tx *gorm.DB) {
+				var pending []*gorm.DB
+				observe := func(tx *gorm.DB) {
 					if tx.Statement.Table != "exchange_records" {
 						return
 					}
@@ -282,19 +283,40 @@ func BenchmarkExchangeMySQLSlotGuard(b *testing.B) {
 						b.Fatalf("real guard query failed: %v", tx.Error)
 					}
 					queries++
-					rows += tx.RowsAffected
+					if _, cursor := tx.Statement.Dest.(*sql.Rows); cursor {
+						// Cursor metadata is finalized after iteration, not when
+						// Rows() first returns. Check it after the guarded call.
+						pending = append(pending, tx)
+					} else {
+						rows += tx.RowsAffected
+					}
 					if statement == "" {
 						statement, variables = tx.Statement.SQL.String(), slices.Clone(tx.Statement.Vars)
 					}
-				}); err != nil {
+				}
+				if err := db.Callback().Query().After("gorm:query").Register("test:real-exchange-perf", observe); err != nil {
 					b.Fatal(err)
 				}
-				b.Cleanup(func() { _ = db.Callback().Query().Remove("test:real-exchange-perf") })
+				if err := db.Callback().Row().After("gorm:row").Register("test:real-exchange-cursor-perf", observe); err != nil {
+					b.Fatal(err)
+				}
+				b.Cleanup(func() {
+					_ = db.Callback().Query().Remove("test:real-exchange-perf")
+					_ = db.Callback().Row().Remove("test:real-exchange-cursor-perf")
+				})
 				b.ReportAllocs()
 				for b.Loop() {
 					if got := scheduler.filterTasksByMonthlySeriesGuard("16:00", tasks); !slices.Equal(got, tasks) {
 						b.Fatal("real DB filtering changed task order or isolation")
 					}
+					for _, result := range pending {
+						if result.Error != nil {
+							b.Fatalf("cursor scan failed: %v", result.Error)
+						}
+						rows += result.RowsAffected
+					}
+					clear(pending)
+					pending = pending[:0]
 				}
 				wantQueries := (accounts + monthlyGuardScopeBatchSize - 1) / monthlyGuardScopeBatchSize
 				if queries != b.N*wantQueries || rows != int64(b.N)*int64(accounts*history) {

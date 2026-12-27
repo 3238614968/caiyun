@@ -137,9 +137,7 @@ func (r *ExchangeRecordRepository) FindMonthlyGuardRows(scopes []ExchangeRecordS
 	if len(scopes) == 0 {
 		return nil, nil
 	}
-	var rows []*ExchangeMonthlyGuardRow
-	err := r.monthlyGuardQuery(scopes, start, end).Find(&rows).Error
-	return rows, err
+	return readMonthlyGuardRows(r.monthlyGuardQuery(scopes, start, end))
 }
 
 // FindMonthlyGuardRecords retains the model-shaped reader for callers needing

@@ -47,6 +47,9 @@ func TestMonthlyGuardJoinedRecordsPreserveScopeMonthAndRemovedProducts(t *testin
 	if err := db.Callback().Query().Before("gorm:query").Register("test:joined-record-count", func(*gorm.DB) { queries++ }); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Callback().Row().Before("gorm:row").Register("test:joined-cursor-count", func(*gorm.DB) { queries++ }); err != nil {
+		t.Fatal(err)
+	}
 	repo := NewExchangeRecordRepository(db)
 	got, err := repo.FindMonthlyGuardRecords([]ExchangeRecordScope{{UserID: 7, RuleID: 11}, {UserID: 8, RuleID: 12}}, start, end)
 	if err != nil {
