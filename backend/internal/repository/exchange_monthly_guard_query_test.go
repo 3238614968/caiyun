@@ -52,4 +52,14 @@ func TestMonthlyGuardQueryJoinsProductWithoutMixingOwners(t *testing.T) {
 	if !reflect.DeepEqual(args, []any{uint(7), uint(11), uint(8), uint(12), start, end}) {
 		t.Fatalf("paired scopes or half-open month bounds changed: %#v", args)
 	}
+	modelQuery, modelArgs := query, args
+	if _, err := repo.FindMonthlyGuardRows(nil, start, end); err != nil || queries != 1 {
+		t.Fatalf("empty row projection queried records: count=%d err=%v", queries, err)
+	}
+	if _, err := repo.FindMonthlyGuardRows([]ExchangeRecordScope{{UserID: 7, RuleID: 11}, {UserID: 8, RuleID: 12}}, start, end); err != nil {
+		t.Fatal(err)
+	}
+	if queries != 2 || query != modelQuery || !reflect.DeepEqual(args, modelArgs) {
+		t.Fatalf("row decoding changed SQL, scope or projection: queries=%d SQL=%s args=%#v", queries, query, args)
+	}
 }

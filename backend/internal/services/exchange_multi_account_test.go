@@ -31,7 +31,7 @@ func TestMonthlySlotGuardMultiAccountHistoryAcrossBatches(t *testing.T) {
 					records[1].Status, records[1].Outcome = "success", "accepted"
 					want = append(want, music)
 				case 2:
-					records[0].Product, records[0].PrizeName = nil, "QQ音乐月卡"
+					records[0].ProductID, records[0].ProductCategory, records[0].PrizeName = 0, "", "QQ音乐月卡"
 					records[0].Message = "每月只能兑换一次"
 					want = append(want, video)
 				case 3:

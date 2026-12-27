@@ -26,6 +26,22 @@ func newSlotGuardFixture(t testing.TB, onQuery func(*gorm.DB)) (*ExchangeSchedul
 	return &ExchangeScheduler{exchangeRecordRepo: repository.NewExchangeRecordRepository(db), exchangeTaskRepo: repository.NewExchangeTaskRepository(db)}, db
 }
 
+func guardFixtureRows(records []*models.ExchangeRecord) []*repository.ExchangeMonthlyGuardRow {
+	rows := make([]*repository.ExchangeMonthlyGuardRow, len(records))
+	for i, record := range records {
+		if record == nil {
+			continue
+		}
+		row := &repository.ExchangeMonthlyGuardRow{UserID: record.UserID, ExchangeAccountID: record.ExchangeAccountID,
+			PrizeName: record.PrizeName, Status: record.Status, Outcome: record.Outcome, Message: record.Message}
+		if record.Product != nil {
+			row.ProductID, row.ProductCategory = record.Product.ID, record.Product.Category
+		}
+		rows[i] = row
+	}
+	return rows
+}
+
 func guardFixtureTasks(accounts int) []*models.ExchangeTask {
 	tasks := make([]*models.ExchangeTask, 0, 2*accounts)
 	for i := range accounts {

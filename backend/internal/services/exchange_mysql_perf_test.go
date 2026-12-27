@@ -70,7 +70,11 @@ func newExchangeMySQLPerfDatabase(t testing.TB) *gorm.DB {
 		}
 	})
 	cfg.DBName = name
-	db, err := gorm.Open(mysql.Open(cfg.FormatDSN()), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	prepared := os.Getenv("CAIYUN_EXCHANGE_MYSQL_PREPARED")
+	if prepared != "" && prepared != "0" && prepared != "1" {
+		t.Fatal("CAIYUN_EXCHANGE_MYSQL_PREPARED must be 0 or 1")
+	}
+	db, err := gorm.Open(mysql.Open(cfg.FormatDSN()), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent), PrepareStmt: prepared == "1"})
 	if err != nil {
 		t.Fatal("open owned fixture database:", err)
 	}
@@ -90,7 +94,7 @@ func newExchangeMySQLPerfDatabase(t testing.TB) *gorm.DB {
 	if err := db.Raw("SELECT VERSION()").Scan(&version).Error; err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("real MySQL %s; complete embedded migrations; pool=4; serial loopback warm-cache reads", version)
+	t.Logf("real MySQL %s; complete embedded migrations; pool=4; PrepareStmt=%t; serial loopback warm-cache reads", version, prepared == "1")
 	return db
 }
 
@@ -159,6 +163,28 @@ func seedExchangeMySQLPerfHistory(t testing.TB, db *gorm.DB, accounts, history i
 	return tasks
 }
 
+func assertExchangeMySQLGuardReadersMatch(t *testing.T, repo *repository.ExchangeRecordRepository, scopes []repository.ExchangeRecordScope, start, end time.Time) []*repository.ExchangeMonthlyGuardRow {
+	t.Helper()
+	records, err := repo.FindMonthlyGuardRecords(scopes, start, end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := repo.FindMonthlyGuardRows(scopes, start, end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := guardFixtureRows(records)
+	if len(rows) != len(want) {
+		t.Fatalf("flat projection lost records: %d rows, want %d", len(rows), len(want))
+	}
+	for i := range rows {
+		if *rows[i] != *want[i] {
+			t.Fatalf("flat row %d differs from legacy decoding: %+v / %+v", i, rows[i], want[i])
+		}
+	}
+	return rows
+}
+
 func TestExchangeMonthlyGuardMySQLIntegration(t *testing.T) {
 	db := newExchangeMySQLPerfDatabase(t)
 	const accounts, history = 101, 4
@@ -170,6 +196,15 @@ func TestExchangeMonthlyGuardMySQLIntegration(t *testing.T) {
 		t.Fatal("real SQL leaked another owner/month's receipt into the slot")
 	}
 	first, last := tasks[0], tasks[len(tasks)-1]
+	start, end := exchangeMonthlyWindow(time.Now())
+	scopes := []repository.ExchangeRecordScope{
+		{UserID: first.UserID, RuleID: first.ExchangeAccountID},
+		{UserID: last.UserID, RuleID: last.ExchangeAccountID},
+		{UserID: tasks[2].UserID, RuleID: tasks[2].ExchangeAccountID},
+	}
+	if rows := assertExchangeMySQLGuardReadersMatch(t, repo, scopes, start, end); len(rows) != 3*history {
+		t.Fatalf("real row projection mixed scopes or months: %d rows", len(rows))
+	}
 	if err := db.Model(&models.ExchangeRecord{}).Where("user_id = ? AND exchange_rule_id = ? AND product_id = 1", first.UserID, first.ExchangeAccountID).
 		Updates(map[string]any{"product_id": 999999, "prize_name": "QQ音乐月卡", "outcome": "unknown"}).Error; err != nil {
 		t.Fatal(err)
@@ -188,11 +223,38 @@ func TestExchangeMonthlyGuardMySQLIntegration(t *testing.T) {
 	if skip, _, err := shouldSkipExchangeMonthlySeries(repo, nil, first, time.Now()); err != nil || !skip {
 		t.Fatalf("fresh real-SQL execution recheck missed the unknown receipt: skip=%v err=%v", skip, err)
 	}
+	if err := db.Model(&models.Product{}).Where("id = 1").Update("category", nil).Error; err != nil {
+		t.Fatal(err)
+	}
+	boundary := []models.ExchangeRecord{
+		{UserID: first.UserID, ExchangeAccountID: first.ExchangeAccountID, ProductID: 1, PrizeID: "fixture-start", PrizeName: "QQ音乐月卡", Status: "failed", Message: "at-month-start", CreatedAt: start},
+		{UserID: first.UserID, ExchangeAccountID: first.ExchangeAccountID, ProductID: 2, PrizeID: "fixture-end", PrizeName: "视频会员", Status: "success", Message: "at-next-month", CreatedAt: end},
+	}
+	if err := db.Omit(clause.Associations).Create(&boundary).Error; err != nil {
+		t.Fatal(err)
+	}
+	rows := assertExchangeMySQLGuardReadersMatch(t, repo, scopes, start, end)
+	if len(rows) != 3*history+1 {
+		t.Fatalf("half-open month window changed: %d rows", len(rows))
+	}
+	foundStart, foundNullCategory := false, false
+	for _, row := range rows {
+		foundStart = foundStart || row.Message == "at-month-start"
+		foundNullCategory = foundNullCategory || row.ProductID == 1 && row.ProductCategory == ""
+		if row.Message == "at-next-month" {
+			t.Fatal("next-month receipt leaked into the current month")
+		}
+	}
+	if !foundStart || !foundNullCategory {
+		t.Fatal("flat decoding lost inclusive start or SQL NULL category semantics")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	start, end := exchangeMonthlyWindow(time.Now())
 	if _, err := repo.WithContext(ctx).FindMonthlyGuardRecords([]repository.ExchangeRecordScope{{UserID: first.UserID, RuleID: first.ExchangeAccountID}}, start, end); !errors.Is(err, context.Canceled) {
 		t.Fatalf("real MySQL query ignored cancellation: %v", err)
+	}
+	if _, err := repo.WithContext(ctx).FindMonthlyGuardRows([]repository.ExchangeRecordScope{{UserID: first.UserID, RuleID: first.ExchangeAccountID}}, start, end); !errors.Is(err, context.Canceled) {
+		t.Fatalf("flat MySQL query ignored cancellation: %v", err)
 	}
 }
 
@@ -212,7 +274,8 @@ func BenchmarkExchangeMySQLSlotGuard(b *testing.B) {
 				queries, rows := 0, int64(0)
 				var statement string
 				var variables []any
-				if err := db.Callback().Query().After("gorm:query").Register("test:real-exchange-perf", func(tx *gorm.DB) {
+				var pending []*gorm.DB
+				observe := func(tx *gorm.DB) {
 					if tx.Statement.Table != "exchange_records" {
 						return
 					}
@@ -220,19 +283,40 @@ func BenchmarkExchangeMySQLSlotGuard(b *testing.B) {
 						b.Fatalf("real guard query failed: %v", tx.Error)
 					}
 					queries++
-					rows += tx.RowsAffected
+					if _, cursor := tx.Statement.Dest.(*sql.Rows); cursor {
+						// Cursor metadata is finalized after iteration, not when
+						// Rows() first returns. Check it after the guarded call.
+						pending = append(pending, tx)
+					} else {
+						rows += tx.RowsAffected
+					}
 					if statement == "" {
 						statement, variables = tx.Statement.SQL.String(), slices.Clone(tx.Statement.Vars)
 					}
-				}); err != nil {
+				}
+				if err := db.Callback().Query().After("gorm:query").Register("test:real-exchange-perf", observe); err != nil {
 					b.Fatal(err)
 				}
-				b.Cleanup(func() { _ = db.Callback().Query().Remove("test:real-exchange-perf") })
+				if err := db.Callback().Row().After("gorm:row").Register("test:real-exchange-cursor-perf", observe); err != nil {
+					b.Fatal(err)
+				}
+				b.Cleanup(func() {
+					_ = db.Callback().Query().Remove("test:real-exchange-perf")
+					_ = db.Callback().Row().Remove("test:real-exchange-cursor-perf")
+				})
 				b.ReportAllocs()
 				for b.Loop() {
 					if got := scheduler.filterTasksByMonthlySeriesGuard("16:00", tasks); !slices.Equal(got, tasks) {
 						b.Fatal("real DB filtering changed task order or isolation")
 					}
+					for _, result := range pending {
+						if result.Error != nil {
+							b.Fatalf("cursor scan failed: %v", result.Error)
+						}
+						rows += result.RowsAffected
+					}
+					clear(pending)
+					pending = pending[:0]
 				}
 				wantQueries := (accounts + monthlyGuardScopeBatchSize - 1) / monthlyGuardScopeBatchSize
 				if queries != b.N*wantQueries || rows != int64(b.N)*int64(accounts*history) {

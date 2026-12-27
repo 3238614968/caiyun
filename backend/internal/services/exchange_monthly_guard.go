@@ -139,16 +139,28 @@ func isExchangeMonthlySeriesLockMessage(message string) bool {
 }
 
 func exchangeRecordLocksMonthlySeries(record *models.ExchangeRecord) bool {
-	if record == nil {
-		return false
-	}
-	if record.Outcome == string(models.ExchangeOutcomeUnknown) {
+	return record != nil && exchangeReceiptLocksMonthlySeries(record.Status, record.Outcome, record.Message)
+}
+
+func exchangeReceiptLocksMonthlySeries(status, outcome, message string) bool {
+	if outcome == string(models.ExchangeOutcomeUnknown) {
 		return true
 	}
-	if record.Status == string(models.ExchangeRecordSuccess) {
+	if status == string(models.ExchangeRecordSuccess) {
 		return true
 	}
-	return isExchangeMonthlySeriesLockMessage(record.Message)
+	return isExchangeMonthlySeriesLockMessage(message)
+}
+
+func exchangeMonthlySeriesForGuardRow(row *repository.ExchangeMonthlyGuardRow) exchangeMonthlySeries {
+	return exchangeMonthlySeriesForProduct(&models.Product{Category: row.ProductCategory}, row.PrizeName)
+}
+
+func monthlyGuardRowBlockReason(task *models.ExchangeTask, series exchangeMonthlySeries, row *repository.ExchangeMonthlyGuardRow, end time.Time) string {
+	// A stack-only snapshot lets both representations use the same explanation.
+	// This runs for blocked tasks, never for every ordinary failed history row.
+	record := models.ExchangeRecord{PrizeName: row.PrizeName, Status: row.Status, Message: row.Message}
+	return monthlySeriesBlockReason(task, series, &record, end)
 }
 
 func exchangeRecordLockReason(record *models.ExchangeRecord) string {
@@ -181,7 +193,7 @@ func shouldSkipExchangeMonthlySeries(
 	}
 
 	start, end := exchangeMonthlyWindow(now)
-	records, err := recordRepo.FindMonthlyGuardRecords([]repository.ExchangeRecordScope{
+	records, err := recordRepo.FindMonthlyGuardRows([]repository.ExchangeRecordScope{
 		{UserID: task.UserID, RuleID: task.ExchangeAccountID},
 	}, start, end)
 	if err != nil {
@@ -189,12 +201,12 @@ func shouldSkipExchangeMonthlySeries(
 	}
 
 	for _, record := range records {
-		if !exchangeRecordLocksMonthlySeries(record) {
+		if record == nil || !exchangeReceiptLocksMonthlySeries(record.Status, record.Outcome, record.Message) {
 			continue
 		}
 
-		if exchangeMonthlySeriesForProduct(record.Product, record.PrizeName).Key == taskSeries.Key {
-			return true, monthlySeriesBlockReason(task, taskSeries, record, end), nil
+		if exchangeMonthlySeriesForGuardRow(record).Key == taskSeries.Key {
+			return true, monthlyGuardRowBlockReason(task, taskSeries, record, end), nil
 		}
 	}
 
@@ -327,19 +339,19 @@ func (s *ExchangeScheduler) filterTasksByMonthlySeriesGuard(slot string, tasks [
 	// This index lives only for this batch. Every task still rechecks records
 	// and acquires its distributed monthly lock immediately before execution.
 	start, end := exchangeMonthlyWindow(time.Now())
-	locked := make(map[monthlySeriesGuardKey]*models.ExchangeRecord)
+	locked := make(map[monthlySeriesGuardKey]*repository.ExchangeMonthlyGuardRow)
 	if s.exchangeRecordRepo != nil {
 		for batch := range slices.Chunk(scopes, monthlyGuardScopeBatchSize) {
-			records, err := s.exchangeRecordRepo.WithContext(s.executionContext()).FindMonthlyGuardRecords(batch, start, end)
+			records, err := s.exchangeRecordRepo.WithContext(s.executionContext()).FindMonthlyGuardRows(batch, start, end)
 			if err != nil {
 				log.Printf("【抢兑月度保护】%s 批量查询本月记录失败，保留执行前复核: %v", slot, err)
 				continue
 			}
 			for _, record := range records {
-				if !exchangeRecordLocksMonthlySeries(record) {
+				if record == nil || !exchangeReceiptLocksMonthlySeries(record.Status, record.Outcome, record.Message) {
 					continue
 				}
-				series := exchangeMonthlySeriesForProduct(record.Product, record.PrizeName)
+				series := exchangeMonthlySeriesForGuardRow(record)
 				key := monthlySeriesGuardKey{
 					scope: repository.ExchangeRecordScope{UserID: record.UserID, RuleID: record.ExchangeAccountID}, series: series.Key,
 				}
@@ -365,7 +377,7 @@ func (s *ExchangeScheduler) filterTasksByMonthlySeriesGuard(slot string, tasks [
 			continue
 		}
 		if record := locked[item.key]; record != nil {
-			s.annotateMonthlySeriesSkip(task, monthlySeriesBlockReason(task, item.series, record, end))
+			s.annotateMonthlySeriesSkip(task, monthlyGuardRowBlockReason(task, item.series, record, end))
 			continue
 		}
 		scheduledSeries[item.key] = task.PrizeName

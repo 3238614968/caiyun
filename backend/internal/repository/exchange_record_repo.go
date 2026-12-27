@@ -103,24 +103,51 @@ type ExchangeRecordScope struct {
 	RuleID uint
 }
 
-// FindMonthlyGuardRecords reads only the fields needed by the monthly guard.
-// A LEFT JOIN keeps records for removed products (series inferred from name).
-func (r *ExchangeRecordRepository) FindMonthlyGuardRecords(scopes []ExchangeRecordScope, start, end time.Time) ([]*models.ExchangeRecord, error) {
-	if len(scopes) == 0 {
-		return nil, nil
-	}
+// ExchangeMonthlyGuardRow is a read-only projection, not a record for persistence.
+// Match the existing JOIN aliases directly, avoiding a full Product allocation
+// and nested association reflection for every historical row. A missing or
+// soft-deleted product leaves both joined fields zero-valued for name fallback.
+type ExchangeMonthlyGuardRow struct {
+	UserID            uint
+	ExchangeAccountID uint `gorm:"column:exchange_rule_id"`
+	PrizeName         string
+	Status            string
+	Outcome           string
+	Message           string
+	ProductID         uint   `gorm:"column:Product__id"`
+	ProductCategory   string `gorm:"column:Product__category"`
+}
+
+func (r *ExchangeRecordRepository) monthlyGuardQuery(scopes []ExchangeRecordScope, start, end time.Time) *gorm.DB {
 	pairs := make([][]any, len(scopes))
 	for i, scope := range scopes {
 		pairs[i] = []any{scope.UserID, scope.RuleID}
 	}
-	var records []*models.ExchangeRecord
-	err := r.db.Select("exchange_records.user_id", "exchange_records.exchange_rule_id", "exchange_records.prize_name",
-		"exchange_records.status", "exchange_records.outcome", "exchange_records.message").
+	return r.db.Model(&models.ExchangeRecord{}).
+		Select("exchange_records.user_id", "exchange_records.exchange_rule_id", "exchange_records.prize_name",
+			"exchange_records.status", "exchange_records.outcome", "exchange_records.message").
 		Joins("Product", r.db.Select("id", "category")).
 		Where("(exchange_records.user_id, exchange_records.exchange_rule_id) IN ?", pairs).
 		Where("exchange_records.created_at >= ? AND exchange_records.created_at < ?", start, end).
-		Order("exchange_records.created_at DESC, exchange_records.id DESC").
-		Find(&records).Error
+		Order("exchange_records.created_at DESC, exchange_records.id DESC")
+}
+
+// FindMonthlyGuardRows decodes the same query into the smaller hot-path shape.
+func (r *ExchangeRecordRepository) FindMonthlyGuardRows(scopes []ExchangeRecordScope, start, end time.Time) ([]*ExchangeMonthlyGuardRow, error) {
+	if len(scopes) == 0 {
+		return nil, nil
+	}
+	return readMonthlyGuardRows(r.monthlyGuardQuery(scopes, start, end))
+}
+
+// FindMonthlyGuardRecords retains the model-shaped reader for callers needing
+// that representation. Both readers share the exact projection and predicates.
+func (r *ExchangeRecordRepository) FindMonthlyGuardRecords(scopes []ExchangeRecordScope, start, end time.Time) ([]*models.ExchangeRecord, error) {
+	if len(scopes) == 0 {
+		return nil, nil
+	}
+	var records []*models.ExchangeRecord
+	err := r.monthlyGuardQuery(scopes, start, end).Find(&records).Error
 	return records, err
 }
 
