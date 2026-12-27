@@ -31,6 +31,11 @@ tar -czf "$STAGE_DIR/caiyun-calendar-${VERSION}.tar.gz" -C "$ROOT/deploy" calend
 tar -czf "$STAGE_DIR/caiyun-systemd-${VERSION}.tar.gz" -C "$ROOT/deploy" systemd
 tar -czf "$STAGE_DIR/caiyun-k8s-${VERSION}.tar.gz" -C "$ROOT" k8s
 cp "$ROOT/docker-compose.yml" "$STAGE_DIR/docker-compose.yml"
+cp "$ROOT/docker-compose.ghcr.yml" "$STAGE_DIR/docker-compose.ghcr.yml"
+cp "$ROOT/docker-compose.exchange-template.yml" "$STAGE_DIR/docker-compose.exchange-template.yml"
+install -m 0644 "$ROOT/deploy/EXCHANGE_HTTP.md" "$STAGE_DIR/EXCHANGE_HTTP.md"
+install -m 0644 "$ROOT/deploy/exchange.env.example" "$STAGE_DIR/exchange.env.example"
+install -m 0644 "$ROOT/CHANGELOG.md" "$STAGE_DIR/CHANGELOG.md"
 install -m 0755 "$ROOT/scripts/deploy-linux.sh" "$STAGE_DIR/deploy-linux.sh"
 install -m 0755 "$ROOT/scripts/rollback-linux.sh" "$STAGE_DIR/rollback-linux.sh"
 install -m 0755 "$ROOT/scripts/health-check.sh" "$STAGE_DIR/health-check.sh"

@@ -109,6 +109,12 @@ $expectedFiles = @(
     'capacity-drill.sh',
     'nginx-server.conf',
     'DEPLOYMENT_CREDENTIAL_HOTFIX.md',
+    'docker-compose.yml',
+    'docker-compose.ghcr.yml',
+    'docker-compose.exchange-template.yml',
+    'EXCHANGE_HTTP.md',
+    'exchange.env.example',
+    'CHANGELOG.md',
     'SHA256SUMS'
 )
 

@@ -114,8 +114,13 @@ try {
 		"scripts\verify-otel-runtime.sh",
 		"scripts\verify-legacy-list-drain.sh",
         "scripts\chaos-drill.sh",
-        "scripts\capacity-drill.sh"
-        "backend\docs\DEPLOYMENT_CREDENTIAL_HOTFIX.md"
+        "scripts\capacity-drill.sh",
+        "backend\docs\DEPLOYMENT_CREDENTIAL_HOTFIX.md",
+        "docker-compose.ghcr.yml",
+        "docker-compose.exchange-template.yml",
+        "deploy\EXCHANGE_HTTP.md",
+        "deploy\exchange.env.example",
+        "CHANGELOG.md"
     )
     foreach ($relative in $copyFiles) {
         $source = Join-Path $root $relative

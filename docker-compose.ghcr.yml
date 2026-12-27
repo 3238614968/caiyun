@@ -1,0 +1,15 @@
+# Optional published-image overlay; use --no-build and pin CAIYUN_IMAGE_TAG.
+x-ghcr-backend: &ghcr-backend
+  image: ghcr.io/3238614968/caiyun/caiyun-backend:${CAIYUN_IMAGE_TAG:-v1.1.3}
+
+services:
+  backend-migrate:
+    <<: *ghcr-backend
+  backend-api:
+    <<: *ghcr-backend
+  backend-worker:
+    <<: *ghcr-backend
+  backend-admin-init:
+    <<: *ghcr-backend
+  frontend:
+    image: ghcr.io/3238614968/caiyun/caiyun-frontend:${CAIYUN_IMAGE_TAG:-v1.1.3}

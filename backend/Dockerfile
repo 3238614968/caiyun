@@ -20,6 +20,16 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath \
 
 FROM alpine:3.20
 
+ARG VERSION=dev
+ARG COMMIT=unknown
+LABEL org.opencontainers.image.title="caiyun-backend" \
+      org.opencontainers.image.description="移动云盘统一后端：API、Worker、迁移及可配置纯 HTTP 抢兑" \
+      org.opencontainers.image.source="https://github.com/3238614968/caiyun" \
+      org.opencontainers.image.documentation="https://github.com/3238614968/caiyun/blob/master/README.md" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${COMMIT}"
+
 RUN apk add --no-cache ca-certificates tzdata wget \
     && addgroup -S app \
     && adduser -S -G app app
