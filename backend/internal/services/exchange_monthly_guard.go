@@ -95,8 +95,17 @@ func normalizeExchangeSeriesText(text string) string {
 }
 
 func isExchangeMonthlySeriesLockMessage(message string) bool {
-	msg := normalizeExchangeSeriesText(message)
-	if msg == "" {
+	// All receipt/coordination markers below are uncased Chinese. Canonical
+	// messages need no lowercase, trim or replacement allocations. If removing
+	// separators could join a marker, preserve the original normalization order
+	// (including decoding malformed UTF-8 before removing separators).
+	msg := message
+	if strings.ContainsAny(msg, " \t\r\n-_") || strings.Contains(msg, "　") {
+		msg = normalizeExchangeSeriesText(msg)
+	}
+	// Every positive marker contains either 月 or 重复. This common failure
+	// path can return before scanning all receipt and coordination markers.
+	if !strings.Contains(msg, "月") && !strings.Contains(msg, "重复") {
 		return false
 	}
 	// Scheduler coordination is not an upstream receipt. Old failure rows may
