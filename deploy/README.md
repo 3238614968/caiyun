@@ -14,6 +14,13 @@
 
 首次使用 Docker Compose 时，推荐直接运行仓库根目录的 `bash scripts/deploy-compose.sh`。它会生成配置、构建镜像、执行迁移和管理员初始化，并验证服务健康；详细说明见 [Docker Compose 部署](./DOCKER_COMPOSE.md)。
 
+## v1.1.3 发布入口
+
+- [更新日志](../CHANGELOG.md)与[发布说明](../docs/releases/v1.1.3.md)汇总自 v1.1.2 以来的兼容、性能、安全及升级要求。
+- [纯 HTTP 抢兑部署](./EXCHANGE_HTTP.md)说明模板前置条件、本机路径和 Compose 只读挂载，真实模板不随制品发布。
+- [GHCR 镜像覆盖](../docker-compose.ghcr.yml)为 API/Worker/迁移固定同一个后端版本；拉取和启动时使用同一版本，并以 `--no-build` 避免意外重建。
+- Release 附件除统一后端、前端和运维资源外，还包含纯 HTTP 覆盖文件、通用配置示例及本指南相关文件，全部纳入校验和与签名。
+
 ## 专题文档
 
 - [Nginx、HTTPS 与实时推送](./NGINX_TLS.md)

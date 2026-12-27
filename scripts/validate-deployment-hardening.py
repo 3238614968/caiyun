@@ -52,6 +52,15 @@ def main() -> int:
         "backend-worker:",
     ):
         require(exchange_template, token, "Compose private exchange template mount")
+    ghcr = read("docker-compose.ghcr.yml")
+    for token in ("backend-api:", "backend-worker:", "backend-migrate:", "backend-admin-init:", "frontend:", "CAIYUN_IMAGE_TAG:-v1.1.3"):
+        require(ghcr, token, "Compose versioned GHCR images")
+    for dockerfile in ("backend/Dockerfile", "frontend/Dockerfile"):
+        for label in ("org.opencontainers.image.source", "org.opencontainers.image.version", "org.opencontainers.image.revision", "org.opencontainers.image.documentation"):
+            require(read(dockerfile), label, "OCI package metadata")
+    for packager in ("scripts/package-release.sh", "scripts/package-release.ps1", "scripts/release-smoke-test.ps1"):
+        for artifact in ("docker-compose.ghcr.yml", "docker-compose.exchange-template.yml", "EXCHANGE_HTTP.md", "exchange.env.example", "CHANGELOG.md"):
+            require(read(packager), artifact, "release exchange deployment artifacts")
     k8s = read("k8s/caiyun.yaml")
     for token in ('REVERSE_PROXY_REQUIRED: "true"', 'TRUSTED_PROXIES: ""', 'name: backend-api-ingress', 'key: TRUSTED_PROXIES'):
         require(k8s, token, "Kubernetes proxy trust")

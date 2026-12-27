@@ -460,6 +460,8 @@ jobs:
       - name: Build Frontend image
         run: >-
           docker build -f frontend/Dockerfile
+          --build-arg VERSION=${IMAGE_TAG}
+          --build-arg COMMIT=${{ github.sha }}
           -t caiyun-frontend:ci
           -t "${IMAGE_PREFIX}/caiyun-frontend:${IMAGE_TAG}" .
 

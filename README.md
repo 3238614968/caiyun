@@ -1,5 +1,9 @@
 # 移动云盘管理系统
 
+[![CI](https://github.com/3238614968/caiyun/actions/workflows/ci.yml/badge.svg)](https://github.com/3238614968/caiyun/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/3238614968/caiyun)](https://github.com/3238614968/caiyun/releases/latest)
+[![Packages](https://img.shields.io/badge/GHCR-backend%20%2B%20frontend-blue?logo=docker)](https://github.com/3238614968/caiyun/packages)
+
 [![Go](https://img.shields.io/badge/Go-1.27.5-00ADD8?logo=go&logoColor=white)](./backend/go.mod)
 [![Vue](https://img.shields.io/badge/Vue-3-42B883?logo=vuedotjs&logoColor=white)](./frontend/package.json)
 [![MySQL](https://img.shields.io/badge/MySQL-8.0+-4479A1?logo=mysql&logoColor=white)](./docker-compose.yml)
@@ -10,12 +14,13 @@
 
 生产环境采用统一后端制品 `caiyun-linux`。API、Worker 和数据库迁移通过独立子命令运行，并作为不同进程部署，以确保职责隔离和发布过程可控。
 
-本文功能、配置与构建说明已于 **2026-10-04** 对照仓库实现与参考任务脚本更新。已有账号的旧版加密凭据可选择兼容读取，具体设置见[旧版凭据兼容](#旧版凭据兼容)。
+本文发布、抢兑与部署说明已于 **2026-12-28** 同步。**v1.1.3** 纳入上游 13.4.3 抢兑兼容、纯 HTTP 设备模板初始化、场次/日历与性能修复、安全依赖升级；系统发布号与上游客户端号不同。附件以 [Releases](https://github.com/3238614968/caiyun/releases) 为准，完整内容见[更新日志](./CHANGELOG.md)和[发布说明](./docs/releases/v1.1.3.md)。已有账号的旧版加密凭据可选择兼容读取，具体设置见[旧版凭据兼容](#旧版凭据兼容)。
 
 ## 目录
 
 - [核心能力](#核心能力)
   - [活动任务与多账号](#活动任务与多账号)
+  - [纯 HTTP 抢兑配置](#纯-http-抢兑配置)
 - [系统架构](#系统架构)
 - [技术栈](#技术栈)
 - [一键部署](#一键部署)
@@ -25,6 +30,7 @@
   - [旧版凭据兼容](#旧版凭据兼容)
 - [开发与质量验证](#开发与质量验证)
 - [构建与发布](#构建与发布)
+- [版本镜像与 Release 附件](#版本镜像与-release-附件)
 - [可观测性与运维](#可观测性与运维)
 - [项目结构](#项目结构)
 - [相关文档](#相关文档)
@@ -90,9 +96,27 @@
 
 以上兼容与状态确认由模拟响应回归测试验证，不保证上游活动始终开放。升级后重启同版本 API、Worker 并重新执行任务查看新日志；历史失败日志不会被改写。
 
-移除云盘账号会停用并清除登录凭据，保留原账号 ID、日志、统计和兑换历史；同一用户重新添加相同手机号可恢复仍存在的记录。旧版本已经物理清除的数据需从数据库备份恢复。账号与新参考内容核对见 [账号恢复及参考核对](./backend/docs/2026-10-01_account_restore_reference_audit.md)。
+移除云盘账号会停用并清除登录凭据，保留原账号 ID、日志、统计和兑换历史；同一用户重新添加相同手机号可恢复仍存在的记录。旧版本已经物理清除的数据需从数据库备份恢复。账号恢复和凭据问题按[生产故障排查](./deploy/TROUBLESHOOTING.md)处理；私有审计材料不作为公开部署依赖。
 
 首页「今日获得」统计任务收益，云朵趋势统计余额净变化；兑换支出会影响余额。历史缺失或账号覆盖不全时显示断点，新增账号的初始余额不会当作任务收益。
+
+### 纯 HTTP 抢兑配置
+
+v1.1.3 支持无需浏览器的 template 模式。把以下配置合并到实际运行 API/Worker 的私有环境，模板由管理员单独提供：
+
+```dotenv
+CAIYUN_EXCHANGE_SESSION_MODE=template
+CAIYUN_EXCHANGE_DEVICE_TEMPLATE_FILE=/etc/caiyun/private/exchange-device-template.json
+CAIYUN_EXCHANGE_SLIDE_SOLVER=builtin
+```
+
+- 路径是占位示例，需替换为自己的绝对路径。模板是含字符串 smid、最多 64 KiB 的已处理 SDK 字段 JSON，不是账号配置或完整抓包。
+- 真实模板、账号授权和私有环境不会包含在 GitHub、Release 或镜像中；默认镜像不含浏览器，不会自动采集或生成缺失模板。
+- Compose 使用 `CAIYUN_EXCHANGE_DEVICE_TEMPLATE_HOST_FILE` 和 [纯 HTTP 覆盖文件](./docker-compose.exchange-template.yml)只读挂载，不能把宿主机路径直接当成容器路径。
+- `auto` 有模板路径时选择 template，否则选择 browser；browser 仅作为可选的隔离有头浏览器/CDP 初始化路径。初始化失败停止，不自动回退。
+- 保留月度保护、提交边界与未知结果不重提。614 不自动重新签发后重试；缺业务码、缺订单或网络中断需先核对领奖记录。
+
+完整配置、容器权限、升级和失败排查见[纯 HTTP 部署指南](./deploy/EXCHANGE_HTTP.md)与[13.4.3 修复说明](./backend/docs/2026-12-28_exchange_1343_repair.md)。CI 只验证代码与模拟/隔离环境，不代表真实账号或库存已验收，不保证抢兑成功率。
 
 ### 怎么设置抢兑时间？
 
@@ -426,6 +450,29 @@ curl -sS http://127.0.0.1:8080/livez
 对比两处 `version` 与 `build_time`。磁盘文件已替换但进程未重启时，接口仍会运行旧版本。抢兑调度、领奖接口和界面修改需同步更新 API、Worker、前端。
 
 systemd、Kubernetes、制品打包和回滚流程参见 [`deploy/README.md`](./deploy/README.md)。
+
+## 版本镜像与 Release 附件
+
+正式版附件从 [Releases](https://github.com/3238614968/caiyun/releases/latest) 获取，前后端版本镜像见 [GitHub Packages](https://github.com/3238614968/caiyun/packages)。当前发布目标为 **Linux AMD64**；Android/Termux 仍需使用上文的本机 CGO 构建方式。
+
+```sh
+docker pull ghcr.io/3238614968/caiyun/caiyun-backend:v1.1.3
+docker pull ghcr.io/3238614968/caiyun/caiyun-frontend:v1.1.3
+```
+
+已有完整私有配置时，可使用 [GHCR 覆盖文件](./docker-compose.ghcr.yml)固定前后端版本，API、Worker、迁移和管理员初始化使用相同后端镜像：
+
+```sh
+# 先校验配置并拉取版本镜像，不自动覆盖私有环境
+CAIYUN_IMAGE_TAG=v1.1.3 docker compose -f docker-compose.yml -f docker-compose.ghcr.yml config --quiet
+CAIYUN_IMAGE_TAG=v1.1.3 docker compose -f docker-compose.yml -f docker-compose.ghcr.yml pull
+# 已备份且获得部署授权后再启动；如启用纯 HTTP，三个命令均追加纯 HTTP 覆盖文件
+CAIYUN_IMAGE_TAG=v1.1.3 docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d --no-build
+```
+
+启用纯 HTTP 时，在每次 Compose 命令中同时追加 `-f docker-compose.exchange-template.yml`，并提供真实模板的私有宿主机路径。优先固定版本或镜像 digest，不覆盖旧版本标签，也不依赖浮动 latest。
+
+Release 提供统一后端、前端静态包、迁移/运维附件、Compose 覆盖文件、纯 HTTP 配置示例、升级指南、SBOM、SHA256SUMS 及签名。下载后先验证校验和与签名；私有模板和环境配置始终由部署者单独保管。从 v1.1.2 升级包含迁移 026，必须执行全部迁移与结构验证，不只替换二进制。
 
 ## 可观测性与运维
 
