@@ -49,27 +49,37 @@ func TestMonthlyGuardUintScanner(t *testing.T) {
 	}
 }
 
-func TestMonthlyGuardStringScannersOwnBytesAndResetNull(t *testing.T) {
-	for _, kind := range []byte{0, 's', 'o'} {
-		var got string
-		scanner := monthlyGuardStringScanner{target: &got, kind: kind}
-		for _, text := range []string{"failed", "success", "unknown", "rejected", "not_submitted", "accepted", "FAILED", "奖品单日已耗尽", "new-value\xff"} {
-			borrowed := []byte(text)
-			if err := scanner.Scan(borrowed); err != nil {
-				t.Fatal(err)
-			}
-			clear(borrowed)
+func TestMonthlyGuardRawColumnsOwnBytesAndResetNull(t *testing.T) {
+	buffer := newMonthlyGuardScanBuffer()
+	for _, text := range []string{"", "failed", "success", "unknown", "rejected", "not_submitted", "accepted", "FAILED", "奖品单日已耗尽", "new-value\xff"} {
+		borrowed := []byte(text)
+		for i := range buffer.texts {
+			buffer.texts[i] = borrowed
+		}
+		row := buffer.snapshot()
+		clear(borrowed)
+		for _, got := range []string{row.PrizeName, row.Status, row.Outcome, row.Message, row.ProductCategory} {
 			if got != text {
-				t.Fatalf("scanner %c kept borrowed bytes or normalized a value: %q, want %q", kind, got, text)
+				t.Fatalf("raw column kept borrowed bytes or normalized a value: %q, want %q", got, text)
 			}
 		}
-		if err := scanner.Scan(nil); err != nil || got != "" {
-			t.Fatal("NULL inherited the previous row's string")
-		}
-		instant := time.Date(2026, 12, 27, 12, 30, 0, 0, time.UTC)
-		if err := scanner.Scan(instant); err != nil || got != instant.Format(time.RFC3339Nano) {
-			t.Fatal("database/sql time-to-string conversion changed")
-		}
+	}
+	clear(buffer.texts[:])
+	if row := buffer.snapshot(); row != (ExchangeMonthlyGuardRow{}) {
+		t.Fatalf("NULL inherited the previous row's strings: %+v", row)
+	}
+}
+
+func TestMonthlyGuardCursorPreservesScalarStringConversions(t *testing.T) {
+	instant := time.Date(2026, 12, 27, 12, 30, 0, 123, time.UTC)
+	f := &guardCursorFixture{values: [][]driver.Value{{int64(7), int64(11), "name", true, float64(9), instant, nil, nil}}}
+	repo := newGuardCursorRepository(t, f)
+	rows, err := repo.FindMonthlyGuardRows([]ExchangeRecordScope{{7, 11}}, time.Now(), time.Now().Add(time.Hour))
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("scalar column read: rows=%v err=%v", rows, err)
+	}
+	if row := rows[0]; row.PrizeName != "name" || row.Status != "true" || row.Outcome != "9" || row.Message != instant.Format(time.RFC3339Nano) {
+		t.Fatalf("database/sql scalar-to-text conversion changed: %+v", row)
 	}
 }
 

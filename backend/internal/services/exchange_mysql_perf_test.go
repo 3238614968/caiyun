@@ -94,7 +94,7 @@ func newExchangeMySQLPerfDatabase(t testing.TB) *gorm.DB {
 	if err := db.Raw("SELECT VERSION()").Scan(&version).Error; err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("real MySQL %s; complete embedded migrations; pool=4; PrepareStmt=%t; serial loopback warm-cache reads", version, prepared == "1")
+	t.Logf("real MySQL-compatible server %s; complete embedded migrations; pool=4; PrepareStmt=%t; serial loopback warm-cache reads", version, prepared == "1")
 	return db
 }
 
@@ -255,6 +255,49 @@ func TestExchangeMonthlyGuardMySQLIntegration(t *testing.T) {
 	}
 	if _, err := repo.WithContext(ctx).FindMonthlyGuardRows([]repository.ExchangeRecordScope{{UserID: first.UserID, RuleID: first.ExchangeAccountID}}, start, end); !errors.Is(err, context.Canceled) {
 		t.Fatalf("flat MySQL query ignored cancellation: %v", err)
+	}
+}
+
+func TestExchangeMonthlyGuardMySQLDriverValues(t *testing.T) {
+	db := newExchangeMySQLPerfDatabase(t)
+	seedExchangeMySQLPerfParents(t, db, 1)
+	maximum := ^uint(0)
+	// Exercise the driver's decimal-byte fallback above MaxInt64 on 64-bit
+	// builds, and the exact uint boundary on 32-bit builds. All parents belong
+	// to this fixture; no existing schema or real accounts are accessed.
+	if err := db.Table("exchange_rules").Where("id = 1").Update("id", maximum).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Table("products").Where("id = 1").Update("id", maximum).Error; err != nil {
+		t.Fatal(err)
+	}
+	start, end := exchangeMonthlyWindow(time.Now())
+	records := []models.ExchangeRecord{
+		{UserID: 1, ExchangeAccountID: maximum, ProductID: maximum, PrizeName: "QQ音乐月卡", Status: "failed", Outcome: "unknown", Message: "本次结果待核对", CreatedAt: start.Add(time.Second)},
+		{UserID: 1, ExchangeAccountID: maximum, ProductID: 0, PrizeName: "视频会员", Status: "success", Outcome: "accepted", Message: "", CreatedAt: start.Add(2 * time.Second)},
+		{UserID: 1, ExchangeAccountID: maximum, ProductID: maximum, PrizeName: "自定义奖品🧾", Status: "failed", Outcome: "NEW-OUTCOME", Message: "精确保留大小写与 Unicode", CreatedAt: start.Add(3 * time.Second)},
+		{UserID: 1, ExchangeAccountID: maximum, ProductID: 0, PrizeName: "", Status: "failed", Outcome: "", Message: "", CreatedAt: start.Add(4 * time.Second)},
+	}
+	if err := db.Omit(clause.Associations).Create(&records).Error; err != nil {
+		t.Fatal(err)
+	}
+	repo := repository.NewExchangeRecordRepository(db)
+	scopes := []repository.ExchangeRecordScope{{UserID: 1, RuleID: maximum}}
+	rows := assertExchangeMySQLGuardReadersMatch(t, repo, scopes, start, end)
+	if len(rows) != len(records) {
+		t.Fatalf("driver lost rows: got %d, want %d", len(rows), len(records))
+	}
+	for i, row := range rows {
+		record := records[len(records)-1-i]
+		category := ""
+		if record.ProductID != 0 {
+			category = "音乐类会员"
+		}
+		want := repository.ExchangeMonthlyGuardRow{UserID: 1, ExchangeAccountID: maximum, PrizeName: record.PrizeName,
+			Status: record.Status, Outcome: record.Outcome, Message: record.Message, ProductID: record.ProductID, ProductCategory: category}
+		if *row != want {
+			t.Fatalf("driver value conversion changed at row %d: %+v, want %+v", i, row, want)
+		}
 	}
 }
 

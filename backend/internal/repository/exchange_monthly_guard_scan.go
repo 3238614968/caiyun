@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -67,8 +68,9 @@ func readMonthlyGuardRows(query *gorm.DB) (result []*ExchangeMonthlyGuardRow, er
 		if err := cursor.Scan(buffer.destinations[:]...); err != nil {
 			return nil, err
 		}
-		// Strings own their bytes; a later Next/Scan cannot mutate this row.
-		row := buffer.row
+		// Finish copying all borrowed columns before Next or Close. Only owned
+		// strings leave this iteration, even if the driver reuses packet bytes.
+		row := buffer.snapshot()
 		rows = append(rows, &row)
 		query.RowsAffected++
 	}
@@ -137,34 +139,6 @@ func (s *monthlyGuardUintScanner) scanText(value string) error {
 	return nil
 }
 
-type monthlyGuardStringScanner struct {
-	target *string
-	kind   byte
-}
-
-func (s *monthlyGuardStringScanner) Scan(value any) error {
-	switch v := value.(type) {
-	case nil:
-		*s.target = ""
-	case string:
-		*s.target = v
-	case []byte:
-		switch s.kind {
-		case 's':
-			*s.target = monthlyGuardStatusText(v)
-		case 'o':
-			*s.target = monthlyGuardOutcomeText(v)
-		default:
-			*s.target = string(v)
-		}
-	case time.Time:
-		*s.target = v.Format(time.RFC3339Nano)
-	default:
-		*s.target = fmt.Sprint(value)
-	}
-	return nil
-}
-
 // These immutable literals preserve bytes/case exactly. Unknown values still
 // receive an owned copy; there is no intern table or cross-query data cache.
 func monthlyGuardStatusText(value []byte) string {
@@ -198,14 +172,27 @@ func monthlyGuardOutcomeText(value []byte) string {
 type monthlyGuardScanBuffer struct {
 	row          ExchangeMonthlyGuardRow
 	numbers      [3]monthlyGuardUintScanner
-	texts        [5]monthlyGuardStringScanner
+	texts        [5]sql.RawBytes
 	destinations [8]any
 }
 
 func newMonthlyGuardScanBuffer() *monthlyGuardScanBuffer {
 	b := &monthlyGuardScanBuffer{}
 	b.numbers = [3]monthlyGuardUintScanner{{&b.row.UserID}, {&b.row.ExchangeAccountID}, {&b.row.ProductID}}
-	b.texts = [5]monthlyGuardStringScanner{{&b.row.PrizeName, 0}, {&b.row.Status, 's'}, {&b.row.Outcome, 'o'}, {&b.row.Message, 0}, {&b.row.ProductCategory, 0}}
 	b.destinations = [8]any{&b.numbers[0], &b.numbers[1], &b.texts[0], &b.texts[1], &b.texts[2], &b.texts[3], &b.numbers[2], &b.texts[4]}
 	return b
+}
+
+// On Go 1.27+, the MySQL driver's direct-column path fills RawBytes without
+// first boxing each []byte into driver.Value. Earlier database/sql versions
+// still support these destinations. RawBytes never escape this query-local
+// buffer: snapshot copies them before the caller advances or closes the cursor.
+func (b *monthlyGuardScanBuffer) snapshot() ExchangeMonthlyGuardRow {
+	row := b.row
+	row.PrizeName = string(b.texts[0])
+	row.Status = monthlyGuardStatusText(b.texts[1])
+	row.Outcome = monthlyGuardOutcomeText(b.texts[2])
+	row.Message = string(b.texts[3])
+	row.ProductCategory = string(b.texts[4])
+	return row
 }

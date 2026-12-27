@@ -17,9 +17,9 @@ Worker :8081 -> MySQL + Redis + upstream APIs
 ## 2. 前置条件
 
 - 64 位 Linux，支持 systemd。
-- MySQL 8.0+、Redis 7.0+。
+- MySQL 8.0+（若使用 MariaDB，需要 10.11+）、Redis 7.0+。
 - Nginx、curl、tar、gzip、sha256sum。
-- 构建机需要 Go 1.26.12、Node.js 20+、npm；生产机使用发布包时无需安装 Go 和 Node.js。
+- 构建机推荐 Go 1.27.5（与发布构建一致；最低兼容 1.26.12，但不启用 MySQL 直接列扫描优化）、Node.js 20+、npm；生产机使用发布包时无需安装 Go 和 Node.js。
 - 域名已解析到服务器，系统时间已同步。
 
 Debian/Ubuntu 示例：
