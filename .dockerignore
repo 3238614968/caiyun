@@ -25,6 +25,10 @@ dist/
 build/
 
 # Environment files
+.env
+.env.*
+**/.env
+**/.env.*
 backend/configs/.env
 .env.local
 

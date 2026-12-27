@@ -36,6 +36,22 @@ def main() -> int:
     require(compose, 'REVERSE_PROXY_REQUIRED: "true"', "Compose proxy trust startup gate")
     require(compose, 'TRUSTED_PROXIES: ${TRUSTED_PROXIES:-${CAIYUN_FRONTEND_IP:-172.30.139.10}}', "Compose frontend proxy identity")
     require(compose, 'ipv4_address: ${CAIYUN_FRONTEND_IP:-172.30.139.10}', "Compose stable frontend address")
+    for dockerignore in (".dockerignore", "backend/.dockerignore"):
+        ignored = set(read(dockerignore).splitlines())
+        if not {".env", ".env.*", ".local/"}.issubset(ignored):
+            raise SystemExit(f"{dockerignore} must exclude private environment and local artifacts")
+    exchange_template = read("docker-compose.exchange-template.yml")
+    for token in (
+        "CAIYUN_EXCHANGE_DEVICE_TEMPLATE_HOST_FILE:?",
+        "target: /run/caiyun/exchange-device-template.json",
+        "read_only: true",
+        "create_host_path: false",
+        "CAIYUN_EXCHANGE_SESSION_MODE: template",
+        "CAIYUN_EXCHANGE_SLIDE_SOLVER: builtin",
+        "backend-api:",
+        "backend-worker:",
+    ):
+        require(exchange_template, token, "Compose private exchange template mount")
     k8s = read("k8s/caiyun.yaml")
     for token in ('REVERSE_PROXY_REQUIRED: "true"', 'TRUSTED_PROXIES: ""', 'name: backend-api-ingress', 'key: TRUSTED_PROXIES'):
         require(k8s, token, "Kubernetes proxy trust")

@@ -1,0 +1,26 @@
+# Opt-in overlay: docker compose -f docker-compose.yml -f docker-compose.exchange-template.yml ...
+# The source is a private, existing host file. Never add its contents to Git.
+x-exchange-template-mount: &exchange-template-mount
+  type: bind
+  source: ${CAIYUN_EXCHANGE_DEVICE_TEMPLATE_HOST_FILE:?CAIYUN_EXCHANGE_DEVICE_TEMPLATE_HOST_FILE must point to an existing private template file}
+  target: /run/caiyun/exchange-device-template.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-exchange-template-environment: &exchange-template-environment
+  CAIYUN_EXCHANGE_SESSION_MODE: template
+  CAIYUN_EXCHANGE_DEVICE_TEMPLATE_FILE: /run/caiyun/exchange-device-template.json
+  CAIYUN_EXCHANGE_SLIDE_SOLVER: builtin
+
+services:
+  backend-api:
+    environment:
+      <<: *exchange-template-environment
+    volumes:
+      - *exchange-template-mount
+  backend-worker:
+    environment:
+      <<: *exchange-template-environment
+    volumes:
+      - *exchange-template-mount

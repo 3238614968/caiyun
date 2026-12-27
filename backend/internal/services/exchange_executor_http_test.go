@@ -45,14 +45,14 @@ func newMockExchangeTLSServer(t *testing.T, exchangeStatus int, exchangeBody str
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"code":0,"msg":"ok","result":{"exchangeCode":"0"}}`)
 		case "/ycloud/signin/page/exchangeV3":
-			if r.Method != http.MethodPost || r.URL.RawQuery != "" || r.Header.Get("isDeviceId") != "true" {
+			if r.Method != http.MethodPost || r.URL.RawQuery != "" || r.Header.Get("isDeviceId") != "" {
 				t.Error("exchange must use the captured V3 POST contract")
 			}
 			var payload map[string]interface{}
 			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 				t.Fatal(err)
 			}
-			if payload["puzzleOffset"] != float64(18) || payload["deviceId"] != "mock-device-id" || payload["prizeId"] != float64(12345) || payload["clientVersion"] != "13.2.5" {
+			if payload["puzzleOffset"] != float64(18) || payload["deviceId"] != "mock-device-id" || payload["prizeId"] != float64(12345) || payload["clientVersion"] != "13.4.3" {
 				t.Errorf("unexpected V3 payload: %+v", payload)
 			}
 			if r.Header.Get("x-yun-tid") != "" {

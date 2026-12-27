@@ -1,6 +1,7 @@
 package services
 
 import (
+	"caiyun/internal/core/exchangebrowser"
 	"caiyun/internal/envutil"
 	"caiyun/internal/models"
 	"context"
@@ -369,6 +370,7 @@ func isExchangeRetryableFailure(message string) bool {
 }
 
 func StopExchangeRequestControls() {
+	exchangebrowser.Close()
 	if exchangeController != nil {
 		exchangeController.Stop()
 	}

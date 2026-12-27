@@ -1,5 +1,9 @@
 .env
 .env.*
+**/.env
+**/.env.*
+.local/
+**/.local/
 *.log
 tmp/
 temp/
