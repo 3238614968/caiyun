@@ -160,13 +160,14 @@ func TestSchedulerPauseAfterWarmupPreventsSubmission(t *testing.T) {
 
 func TestLongTermTaskAtomicOperationReceipt(t *testing.T) {
 	for _, test := range []struct {
-		name, reply string
-		wantErr     error
-		failReceipt bool
+		name, reply, wantOutcome string
+		wantErr                  error
+		failReceipt              bool
 	}{
-		{name: "accepted", reply: acceptedTestResponse},
-		{name: "rejected", reply: `{"msg":"sold out"}`, wantErr: ErrExchangeExecutionFailed},
-		{name: "unknown", reply: `{}`, wantErr: ErrExchangeOutcomeUnknown},
+		{name: "accepted", reply: acceptedTestResponse, wantOutcome: "accepted"},
+		{name: "rejected", reply: `{"code":412,"msg":"sold out"}`, wantErr: ErrExchangeExecutionFailed, wantOutcome: "rejected"},
+		{name: "unknown", reply: `{}`, wantErr: ErrExchangeOutcomeUnknown, wantOutcome: "unknown"},
+		{name: "rejection text without code remains unknown", reply: `{"msg":"sold out"}`, wantErr: ErrExchangeOutcomeUnknown, wantOutcome: "unknown"},
 		{name: "receipt write failure", reply: acceptedTestResponse, failReceipt: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -225,7 +226,7 @@ func TestLongTermTaskAtomicOperationReceipt(t *testing.T) {
 				}
 				return
 			}
-			if !errors.Is(execErr, test.wantErr) || receipt == nil || receipt.CompletedAt == nil || current.AttemptedCount != 1 || len(current.Records) != 1 || receipt.Outcome != current.Records[0].Outcome || receipt.Outcome != test.name {
+			if !errors.Is(execErr, test.wantErr) || receipt == nil || receipt.CompletedAt == nil || current.AttemptedCount != 1 || len(current.Records) != 1 || receipt.Outcome != current.Records[0].Outcome || receipt.Outcome != test.wantOutcome {
 				t.Fatalf("inconsistent settlement: task=%+v receipt=%+v err=%v", current, receipt, execErr)
 			}
 			if err := service.executeTaskWithSession(ctx, current, session); !errors.Is(err, test.wantErr) || posts.Load() != 1 {

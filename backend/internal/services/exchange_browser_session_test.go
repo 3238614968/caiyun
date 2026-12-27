@@ -97,6 +97,7 @@ func TestBrowserMintedExchangeUsesCookieFreeSplitContract(t *testing.T) {
 		{"ambiguous-server-response", 503, `{"code":0,"result":{"oid":"fixture-order"}}`, models.ExchangeOutcomeUnknown},
 		{"redirect-must-not-replay", 307, `{"code":0,"result":{"oid":"fixture-order"}}`, models.ExchangeOutcomeUnknown},
 		{"missing-receipt-still-unknown", 200, `{"code":0,"msg":"success","result":{}}`, models.ExchangeOutcomeUnknown},
+		{"rejection-text-without-code-still-unknown", 200, `{"msg":"sold out"}`, models.ExchangeOutcomeUnknown},
 	} {
 		t.Run(response.name, func(t *testing.T) {
 			jwt := exchangeFixtureJWT("fixture-owner", time.Now().Add(time.Hour).Unix())
