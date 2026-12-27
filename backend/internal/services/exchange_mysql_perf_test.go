@@ -1,0 +1,257 @@
+package services
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"slices"
+	"testing"
+	"time"
+
+	"caiyun/internal/dbmigrate"
+	"caiyun/internal/models"
+	"caiyun/internal/repository"
+	mysqldriver "github.com/go-sql-driver/mysql"
+	"github.com/google/uuid"
+	"gorm.io/driver/mysql"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
+)
+
+// Opt-in only. Never load application configuration or reuse a business schema.
+// Even with explicit credentials, require a numeric loopback address and create
+// a uniquely named database that this fixture alone owns and later drops.
+func newExchangeMySQLPerfDatabase(t testing.TB) *gorm.DB {
+	t.Helper()
+	if os.Getenv("CAIYUN_EXCHANGE_MYSQL_PERF") != "1" {
+		t.Skip("set CAIYUN_EXCHANGE_MYSQL_PERF=1 with isolated loopback MySQL credentials")
+	}
+	host, _, err := net.SplitHostPort(os.Getenv("CAIYUN_TEST_MYSQL_ADDR"))
+	if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
+		t.Fatal("MySQL performance fixture requires an explicit numeric loopback host:port")
+	}
+	cfg := mysqldriver.NewConfig()
+	cfg.Net, cfg.Addr = "tcp", os.Getenv("CAIYUN_TEST_MYSQL_ADDR")
+	cfg.User, cfg.Passwd = os.Getenv("CAIYUN_TEST_MYSQL_USER"), os.Getenv("CAIYUN_TEST_MYSQL_PASSWORD")
+	if cfg.User == "" || cfg.Passwd == "" {
+		t.Fatal("isolated MySQL fixture credentials must be explicit and nonempty")
+	}
+	cfg.ParseTime, cfg.MultiStatements, cfg.Loc = true, true, time.UTC
+	cfg.Timeout, cfg.ReadTimeout, cfg.WriteTimeout = 5*time.Second, 30*time.Second, 30*time.Second
+	cfg.Params = map[string]string{"charset": "utf8mb4", "time_zone": "'+00:00'"}
+	admin, err := sql.Open("mysql", cfg.FormatDSN())
+	if err != nil {
+		t.Fatal("open isolated MySQL admin connection:", err)
+	}
+	t.Cleanup(func() { _ = admin.Close() })
+	admin.SetMaxOpenConns(2)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := admin.PingContext(ctx); err != nil {
+		t.Fatal("ping isolated loopback MySQL:", err)
+	}
+	name := "caiyun_exchange_perf_" + uuid.NewString()[:8]
+	if _, err := admin.ExecContext(ctx, "CREATE DATABASE `"+name+"` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"); err != nil {
+		t.Fatal("create owned fixture database:", err)
+	}
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if _, err := admin.ExecContext(cleanup, "DROP DATABASE `"+name+"`"); err != nil {
+			t.Errorf("drop owned fixture database: %v", err)
+		}
+	})
+	cfg.DBName = name
+	db, err := gorm.Open(mysql.Open(cfg.FormatDSN()), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	if err != nil {
+		t.Fatal("open owned fixture database:", err)
+	}
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.SetMaxOpenConns(4)
+	pool.SetMaxIdleConns(4)
+	t.Cleanup(func() { _ = pool.Close() })
+	migration, cancelMigration := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancelMigration()
+	if err := dbmigrate.RunEmbedded(migration, db, log.New(io.Discard, "", 0)); err != nil {
+		t.Fatal("apply complete embedded migration chain:", err)
+	}
+	var version string
+	if err := db.Raw("SELECT VERSION()").Scan(&version).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("real MySQL %s; complete embedded migrations; pool=4; serial loopback warm-cache reads", version)
+	return db
+}
+
+func seedExchangeMySQLPerfParents(t testing.TB, db *gorm.DB, accounts int) {
+	t.Helper()
+	users := make([]map[string]any, 3)
+	for i := range users {
+		users[i] = map[string]any{"id": i + 1, "username": fmt.Sprintf("fixture-user-%d", i+1), "password": "fixture-not-a-login-hash"}
+	}
+	if err := db.Table("users").Create(&users).Error; err != nil {
+		t.Fatal(err)
+	}
+	cloudAccounts := make([]map[string]any, accounts)
+	rules := make([]map[string]any, accounts)
+	for i := range accounts {
+		cloudAccounts[i] = map[string]any{"id": i + 1, "user_id": i%3 + 1, "phone": fmt.Sprintf("fixture-%06d", i+1), "auth": "fixture-not-a-token"}
+		rules[i] = map[string]any{"id": i + 1, "user_id": i%3 + 1, "account_id": i + 1, "phone": fmt.Sprintf("fixture-%06d", i+1), "auth": "fixture-not-a-token"}
+	}
+	if err := db.Table("accounts").CreateInBatches(cloudAccounts, 500).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Table("exchange_rules").CreateInBatches(rules, 500).Error; err != nil {
+		t.Fatal(err)
+	}
+	products := []models.Product{{ID: 1, PrizeID: "fixture-music", PrizeName: "QQ音乐月卡", Category: "音乐类会员"},
+		{ID: 2, PrizeID: "fixture-video", PrizeName: "视频会员月卡", Category: "视频类会员"}}
+	if err := db.Omit(clause.Associations).Create(&products).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func seedExchangeMySQLPerfHistory(t testing.TB, db *gorm.DB, accounts, history int) []*models.ExchangeTask {
+	t.Helper()
+	if err := db.Exec("DELETE FROM exchange_records").Error; err != nil {
+		t.Fatal(err)
+	}
+	tasks := guardFixtureTasks(accounts)
+	start, _ := exchangeMonthlyWindow(time.Now())
+	records := make([]models.ExchangeRecord, 0, accounts*(history+7))
+	for i := range accounts {
+		for j := range 2 {
+			task := tasks[2*i+j]
+			task.Product.ID, task.ProductID = uint(j+1), uint(j+1)
+		}
+		for j := range history + 7 {
+			task := tasks[2*i+j%2]
+			record := models.ExchangeRecord{UserID: task.UserID, ExchangeAccountID: task.ExchangeAccountID, ProductID: task.ProductID,
+				PrizeID: fmt.Sprintf("fixture-product-%d", task.ProductID), PrizeName: task.PrizeName,
+				Status: "failed", Outcome: "rejected", Message: "奖品单日已耗尽", CreatedAt: start.Add(time.Duration(history+7-j) * time.Second)}
+			if j >= history && j < history+5 {
+				record.CreatedAt = start.Add(-time.Duration(j-history+1) * time.Second)
+			} else if j >= history+5 {
+				// Same rule, wrong owner: a blocking receipt must not leak into
+				// the tuple-scoped query even when every user ID is requested.
+				record.UserID, record.Status = task.UserID%3+1, "success"
+			}
+			records = append(records, record)
+		}
+	}
+	if err := db.Omit(clause.Associations).CreateInBatches(records, 500).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("ANALYZE TABLE exchange_records, products").Error; err != nil {
+		t.Fatal(err)
+	}
+	return tasks
+}
+
+func TestExchangeMonthlyGuardMySQLIntegration(t *testing.T) {
+	db := newExchangeMySQLPerfDatabase(t)
+	const accounts, history = 101, 4
+	seedExchangeMySQLPerfParents(t, db, accounts)
+	tasks := seedExchangeMySQLPerfHistory(t, db, accounts, history)
+	repo := repository.NewExchangeRecordRepository(db)
+	scheduler := &ExchangeScheduler{exchangeRecordRepo: repo}
+	if got := scheduler.filterTasksByMonthlySeriesGuard("16:00", tasks); !slices.Equal(got, tasks) {
+		t.Fatal("real SQL leaked another owner/month's receipt into the slot")
+	}
+	first, last := tasks[0], tasks[len(tasks)-1]
+	if err := db.Model(&models.ExchangeRecord{}).Where("user_id = ? AND exchange_rule_id = ? AND product_id = 1", first.UserID, first.ExchangeAccountID).
+		Updates(map[string]any{"product_id": 999999, "prize_name": "QQ音乐月卡", "outcome": "unknown"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&models.ExchangeRecord{}).Where("user_id = ? AND exchange_rule_id = ? AND product_id = 2", last.UserID, last.ExchangeAccountID).
+		Updates(map[string]any{"status": "success", "outcome": "accepted"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&models.Product{}).Where("id = 2").Update("deleted_at", time.Now()).Error; err != nil {
+		t.Fatal(err)
+	}
+	want := slices.DeleteFunc(slices.Clone(tasks), func(task *models.ExchangeTask) bool { return task == first || task == last })
+	if got := scheduler.filterTasksByMonthlySeriesGuard("16:00", tasks); !slices.Equal(got, want) {
+		t.Fatal("real LEFT JOIN lost removed/soft-deleted products or changed multi-batch protection")
+	}
+	if skip, _, err := shouldSkipExchangeMonthlySeries(repo, nil, first, time.Now()); err != nil || !skip {
+		t.Fatalf("fresh real-SQL execution recheck missed the unknown receipt: skip=%v err=%v", skip, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	start, end := exchangeMonthlyWindow(time.Now())
+	if _, err := repo.WithContext(ctx).FindMonthlyGuardRecords([]repository.ExchangeRecordScope{{UserID: first.UserID, RuleID: first.ExchangeAccountID}}, start, end); !errors.Is(err, context.Canceled) {
+		t.Fatalf("real MySQL query ignored cancellation: %v", err)
+	}
+}
+
+func BenchmarkExchangeMySQLSlotGuard(b *testing.B) {
+	db := newExchangeMySQLPerfDatabase(b)
+	seedExchangeMySQLPerfParents(b, db, 1000)
+	for _, accounts := range []int{10, 100, 1000} {
+		for _, history := range []int{0, 20, 200} {
+			b.Run(fmt.Sprintf("accounts=%d/history=%d", accounts, history), func(b *testing.B) {
+				tasks := seedExchangeMySQLPerfHistory(b, db, accounts, history)
+				scheduler := &ExchangeScheduler{exchangeRecordRepo: repository.NewExchangeRecordRepository(db)}
+				// Warm the same real DB path once; seed/migrations and this
+				// first read are outside the b.Loop timing/allocation window.
+				if got := scheduler.filterTasksByMonthlySeriesGuard("16:00", tasks); len(got) != len(tasks) {
+					b.Fatal("warm read unexpectedly filtered tasks")
+				}
+				queries, rows := 0, int64(0)
+				var statement string
+				var variables []any
+				if err := db.Callback().Query().After("gorm:query").Register("test:real-exchange-perf", func(tx *gorm.DB) {
+					if tx.Statement.Table != "exchange_records" {
+						return
+					}
+					if tx.Error != nil {
+						b.Fatalf("real guard query failed: %v", tx.Error)
+					}
+					queries++
+					rows += tx.RowsAffected
+					if statement == "" {
+						statement, variables = tx.Statement.SQL.String(), slices.Clone(tx.Statement.Vars)
+					}
+				}); err != nil {
+					b.Fatal(err)
+				}
+				b.Cleanup(func() { _ = db.Callback().Query().Remove("test:real-exchange-perf") })
+				b.ReportAllocs()
+				for b.Loop() {
+					if got := scheduler.filterTasksByMonthlySeriesGuard("16:00", tasks); !slices.Equal(got, tasks) {
+						b.Fatal("real DB filtering changed task order or isolation")
+					}
+				}
+				wantQueries := (accounts + monthlyGuardScopeBatchSize - 1) / monthlyGuardScopeBatchSize
+				if queries != b.N*wantQueries || rows != int64(b.N)*int64(accounts*history) {
+					b.Fatalf("unexpected real DB work: queries=%d rows=%d", queries, rows)
+				}
+				b.ReportMetric(float64(queries)/float64(b.N), "queries/op")
+				b.ReportMetric(float64(rows)/float64(b.N), "records/op")
+				if accounts == 1000 && history == 200 {
+					var plan string
+					if err := db.Raw("EXPLAIN FORMAT=JSON "+statement, variables...).Scan(&plan).Error; err != nil {
+						b.Fatal(err)
+					}
+					var compact bytes.Buffer
+					if err := json.Compact(&compact, []byte(plan)); err != nil {
+						b.Fatal(err)
+					}
+					b.Logf("first 100-scope query EXPLAIN: %s", compact.String())
+				}
+			})
+		}
+	}
+}

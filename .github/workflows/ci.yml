@@ -154,6 +154,15 @@ jobs:
             exit 1
           fi
 
+      - name: Exchange monthly guard MySQL integration
+        env:
+          GOTOOLCHAIN: local
+          CAIYUN_EXCHANGE_MYSQL_PERF: '1'
+          CAIYUN_TEST_MYSQL_ADDR: 127.0.0.1:3306
+          CAIYUN_TEST_MYSQL_USER: root
+          CAIYUN_TEST_MYSQL_PASSWORD: caiyun_root_test
+        run: go test ./internal/services -run '^TestExchangeMonthlyGuardMySQLIntegration$' -count=1
+
       - name: Operation MySQL/Redis cancel and replay race integration
         env:
           GOTOOLCHAIN: local
