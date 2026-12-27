@@ -103,7 +103,7 @@ func (c exchangeClaimConn) ExecContext(_ context.Context, query string, args []d
 	return driver.RowsAffected(1), nil
 }
 
-func newExchangeClaimSQLRepository(t *testing.T, status string) (*ExchangeTaskRepository, *exchangeClaimSQLFixture, time.Time) {
+func newExchangeClaimSQLRepository(t testing.TB, status string) (*ExchangeTaskRepository, *exchangeClaimSQLFixture, time.Time) {
 	t.Helper()
 	now := time.Date(2026, 10, 1, 10, 8, 41, 0, time.UTC)
 	fixture := &exchangeClaimSQLFixture{row: map[string]driver.Value{
