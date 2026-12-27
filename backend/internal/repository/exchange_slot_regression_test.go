@@ -65,6 +65,21 @@ func TestSpecifiedTimeOverridesSingleStaleReservationPreset(t *testing.T) {
 	}
 }
 
+func TestSlotDecisionUsesTaskTimeBeforeRuleTime(t *testing.T) {
+	task := &models.ExchangeTask{ScheduledExchangeTime: "10:30:00", ExchangeAccount: models.ExchangeAccount{ExchangeTime1: "10:00:00", ExchangeTime2: "16:00"}}
+	slot := time.Date(2026, 6, 27, 10, 30, 0, 0, time.Local)
+	if ok, reason := exchangeTaskSlotDecision(task, slot, nil); !ok || reason != "" {
+		t.Fatalf("task time lost its precedence: ok=%t reason=%q", ok, reason)
+	}
+	if ok, _ := exchangeTaskSlotDecision(task, slot.Add(-30*time.Minute), nil); ok {
+		t.Fatal("task used the rule's earlier time")
+	}
+	task.ScheduledExchangeTime = ""
+	if ok, reason := exchangeTaskSlotDecision(task, slot.Add(5*time.Hour+30*time.Minute), nil); !ok || reason != "" {
+		t.Fatalf("task without a time did not fall back to rule: ok=%t reason=%q", ok, reason)
+	}
+}
+
 func TestAllDaysPolicyDoesNotReadHolidayDatabase(t *testing.T) {
 	if ok, _ := ShouldRunExchangeTaskAtWithCalendar(&models.ExchangeTask{ScheduledExchangeTime: "17:51"}, time.Date(2026, 9, 30, 17, 51, 0, 0, time.UTC), func(time.Time) (bool, bool) {
 		t.Fatal("all-day policy performed an unnecessary holiday query")

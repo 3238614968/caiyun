@@ -86,5 +86,6 @@ func exchangeTaskSlotDecision(task *models.ExchangeTask, slot time.Time, lookup 
 	if matches, _ := matchExchangeTaskTime(task, slot); !matches {
 		return false, ""
 	}
-	return ShouldRunExchangeTaskAtWithCalendar(task, slot, lookup)
+	// The time matched above. Only the calendar remains to be checked.
+	return calendarAllowsExchangeTask(task, slot, lookup)
 }

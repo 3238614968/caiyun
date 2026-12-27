@@ -35,12 +35,19 @@ func (s *ExchangeScheduler) storeWarmSession(taskID, accountID uint, prepared *e
 	if s.warmSessions == nil {
 		s.warmSessions = make(map[uint]exchangeWarmSession)
 	}
+	s.warmSessions[taskID] = exchangeWarmSession{accountID: accountID, prepared: prepared, expiresAt: time.Now().Add(2 * time.Minute)}
+}
+
+// Expiry is always checked on use. Sweep unused sessions once per maintenance
+// tick, not once per insert while holding the lock needed by dispatch.
+func (s *ExchangeScheduler) pruneWarmSessions(now time.Time) {
+	s.queueMutex.Lock()
+	defer s.queueMutex.Unlock()
 	for key, item := range s.warmSessions {
-		if time.Now().After(item.expiresAt) {
+		if !now.Before(item.expiresAt) {
 			delete(s.warmSessions, key)
 		}
 	}
-	s.warmSessions[taskID] = exchangeWarmSession{accountID: accountID, prepared: prepared, expiresAt: time.Now().Add(2 * time.Minute)}
 }
 
 func (s *ExchangeScheduler) takeWarmSession(taskID, accountID uint, auth string) *exchangePreparedSession {
@@ -48,7 +55,7 @@ func (s *ExchangeScheduler) takeWarmSession(taskID, accountID uint, auth string)
 	defer s.queueMutex.Unlock()
 	entry, ok := s.warmSessions[taskID]
 	delete(s.warmSessions, taskID)
-	if !ok || entry.accountID != accountID || time.Now().After(entry.expiresAt) {
+	if !ok || entry.prepared == nil || entry.accountID != accountID || !time.Now().Before(entry.expiresAt) {
 		return &exchangePreparedSession{}
 	}
 	if entry.prepared.sourceAuth != "" && sanitizeAuthValue(entry.prepared.sourceAuth) != sanitizeAuthValue(auth) {

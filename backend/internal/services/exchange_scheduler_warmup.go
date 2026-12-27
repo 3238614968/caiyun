@@ -35,12 +35,8 @@ func (s *ExchangeScheduler) logQueuedTasks(slot string, tasks []*models.Exchange
 	}
 }
 
-func (s *ExchangeScheduler) preheatAccountsForTasks(slot string, tasks []*models.ExchangeTask) map[uint]bool {
-	if s.tokenMgr == nil || len(tasks) == 0 {
-		return nil
-	}
-
-	uniqueAccounts := make(map[uint]models.ExchangeAccount)
+func groupExchangeWarmupTasks(slot string, tasks []*models.ExchangeTask) map[uint][]*models.ExchangeTask {
+	tasksByAccount := make(map[uint][]*models.ExchangeTask)
 	for _, task := range tasks {
 		if task == nil {
 			continue
@@ -59,13 +55,19 @@ func (s *ExchangeScheduler) preheatAccountsForTasks(slot string, tasks []*models
 				continue
 			}
 		}
-		if _, exists := uniqueAccounts[task.ExchangeAccount.AccountID]; exists {
-			continue
-		}
-		uniqueAccounts[task.ExchangeAccount.AccountID] = task.ExchangeAccount
+		accountID := task.ExchangeAccount.AccountID
+		tasksByAccount[accountID] = append(tasksByAccount[accountID], task)
 	}
 
-	if len(uniqueAccounts) == 0 {
+	return tasksByAccount
+}
+
+func (s *ExchangeScheduler) preheatAccountsForTasks(slot string, tasks []*models.ExchangeTask) map[uint]bool {
+	if s.tokenMgr == nil || len(tasks) == 0 {
+		return nil
+	}
+	tasksByAccount := groupExchangeWarmupTasks(slot, tasks)
+	if len(tasksByAccount) == 0 {
 		return map[uint]bool{}
 	}
 
@@ -77,7 +79,7 @@ func (s *ExchangeScheduler) preheatAccountsForTasks(slot string, tasks []*models
 		limit = 10
 	}
 
-	log.Printf("【抢兑调度器】%s 开始预热 JWT、设备和 HTTP 会话，共 %d 个云盘账号，预热并发 %d", slot, len(uniqueAccounts), limit)
+	log.Printf("【抢兑调度器】%s 开始预热 JWT、设备和 HTTP 会话，共 %d 个云盘账号，预热并发 %d", slot, len(tasksByAccount), limit)
 
 	limiter := make(chan struct{}, limit)
 	var wg sync.WaitGroup
@@ -86,9 +88,10 @@ func (s *ExchangeScheduler) preheatAccountsForTasks(slot string, tasks []*models
 	failureCount := 0
 	readyAccounts := make(map[uint]bool)
 
-	for accountID, exchangeAccount := range uniqueAccounts {
+	for accountID, accountTasks := range tasksByAccount {
 		accountID := accountID
-		exchangeAccount := exchangeAccount
+		accountTasks := accountTasks
+		exchangeAccount := accountTasks[0].ExchangeAccount
 
 		wg.Add(1)
 		go func() {
@@ -144,10 +147,8 @@ func (s *ExchangeScheduler) preheatAccountsForTasks(slot string, tasks []*models
 				sourceAuth = exchangeAccount.Auth
 			}
 			prepared := &exchangePreparedSession{auth: authCtx, http: warmHTTP, sourceAuth: sourceAuth}
-			for _, task := range tasks {
-				if task != nil && task.ExchangeAccount.AccountID == accountID {
-					s.storeWarmSession(task.ID, accountID, cloneExchangeWarmSession(prepared))
-				}
+			for _, task := range accountTasks {
+				s.storeWarmSession(task.ID, accountID, cloneExchangeWarmSession(prepared))
 			}
 			elapsed = time.Since(start).Milliseconds()
 
@@ -168,7 +169,7 @@ func (s *ExchangeScheduler) preheatAccountsForTasks(slot string, tasks []*models
 	}
 
 	wg.Wait()
-	log.Printf("【抢兑调度器】%s JWT/设备/HTTP 预热结束，成功 %d/%d 个云盘账号，失败 %d 个", slot, successCount, len(uniqueAccounts), failureCount)
+	log.Printf("【抢兑调度器】%s JWT/设备/HTTP 预热结束，成功 %d/%d 个云盘账号，失败 %d 个", slot, successCount, len(tasksByAccount), failureCount)
 	return readyAccounts
 }
 
