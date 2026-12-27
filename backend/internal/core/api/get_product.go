@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // GetProductList 获取商品列表
@@ -17,9 +18,7 @@ func (api *CaiyunAPI) GetProductListContext(ctx context.Context) (*CaiyunRespons
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	const productListURL = "https://m.mcloud.139.com/market/signin/page/exchangeList?client=app&clientVersion=12.5.3"
-
-	api.ensureMarketDeviceIDContext(ctx)
+	const productListURL = "https://m.mcloud.139.com/ycloud/signin/page/exchangeList?client=app&clientVersion=" + ExchangeClientVersion
 
 	resp, err := api.client.GetWithContext(ctx, productListURL, map[string]string{
 		"showloading":     "true",
@@ -35,7 +34,9 @@ func (api *CaiyunAPI) GetProductListContext(ctx context.Context) (*CaiyunRespons
 	}
 
 	var result CaiyunResponse
-	if err := json.Unmarshal([]byte(body), &result); err != nil {
+	decoder := json.NewDecoder(strings.NewReader(body))
+	decoder.UseNumber()
+	if err := decoder.Decode(&result); err != nil {
 		return nil, fmt.Errorf("解析商品列表响应失败: %w, body: %s", err, body)
 	}
 

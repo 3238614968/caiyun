@@ -57,6 +57,13 @@ func obtainExchangeSlideOffsetContext(ctx context.Context, session *exchangeHTTP
 		solveStarted := time.Now()
 		if solver == "remote" {
 			result, err = sms.SolveSlideContext(ctx, payload.puzzle, payload.picture)
+		} else if session.cookieFree {
+			var localResult *slider.ExchangeResult
+			localResult, err = slider.SolveExchange(ctx, slider.Request{Puzzle: payload.puzzle, Picture: payload.picture})
+			if err == nil {
+				result = &sms.SlideSolveResult{Offset: localResult.Offset, Confidence: localResult.Confidence, HasConfidence: true, Method: "原图梯度NCC"}
+				payload.picWidth, payload.puzzleWidth = localResult.PictureWidth, localResult.PuzzleWidth
+			}
 		} else {
 			var localResult *slider.Result
 			localResult, err = slider.Solve(ctx, slider.Request{Puzzle: payload.puzzle, Picture: payload.picture, PictureWidth: payload.picWidth, PuzzleTop: payload.puzzleTop})
@@ -98,11 +105,13 @@ func obtainExchangeSlideOffsetContext(ctx context.Context, session *exchangeHTTP
 		if result.Method != "" {
 			info += " method=" + result.Method
 		}
-		if solver == "builtin" {
+		if solver == "builtin" && !session.cookieFree {
 			info += fmt.Sprintf(" peak_margin=%.4f", peakMargin)
 		}
 		info += fmt.Sprintf(" solver=%s solve_ms=%.2f", solver, float64(time.Since(solveStarted).Microseconds())/1000)
-		if session.loggedIn {
+		if session.cookieFree {
+			info += " session=cookie-free-http"
+		} else if session.loggedIn {
 			info += " session=bound-h5"
 		}
 		return result.Offset, info, nil
@@ -133,18 +142,16 @@ func fetchExchangeSlideContext(ctx context.Context, session *exchangeHTTPSession
 		return nil, fmt.Errorf("HTTP 会话为空")
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://m.mcloud.139.com/ycloud/auth-service/slide/getSlide", strings.NewReader(""))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://m.mcloud.139.com/ycloud/auth-service/slide/getSlide", strings.NewReader("{}"))
 	if err != nil {
 		return nil, err
 	}
 	req.Host = "m.mcloud.139.com"
-	for key, value := range buildExchangeHeaders(authCtx, session, map[string]string{
-		"Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-	}) {
+	for key, value := range buildExchangeHeaders(authCtx, session, nil) {
 		req.Header.Set(key, value)
 	}
 
-	resp, err := session.client.Do(req)
+	resp, err := exchangeBusinessClient(session).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("获取滑块验证码请求失败: %w", err)
 	}

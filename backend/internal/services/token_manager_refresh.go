@@ -232,18 +232,24 @@ func (tm *TokenManager) refreshAuthorizationIfNeeded(account *models.Account, se
 		// 仅当真实到期时间落在未来 lead 窗口内才主动轮换。
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(accountServiceContext(tm.ctx), 2*time.Minute)
+	return tm.rotateAuthorization(accountServiceContext(tm.ctx), account, session, now, false)
+}
+
+// Exchange initialization verifies its own 001005 JWT. Authorization rotation
+// must not gate that independent protocol on the generic activity JWT login.
+func (tm *TokenManager) rotateAuthorization(ctx context.Context, account *models.Account, session *tokenRefreshSession, now time.Time, exchangeOnly bool) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	release, err := acquireCredentialRotationLock(ctx, tm.lockCache, account.Phone)
 	if err != nil {
 		return err
 	}
 	defer release()
-	current, err := tm.accountRepo.GetByID(account.ID)
+	current, err := tm.accountRepo.WithContext(ctx).GetByID(account.ID)
 	if err != nil {
 		return err
 	}
-	if current.Auth != account.Auth {
+	if !current.IsActive || current.Auth != account.Auth || current.UserID != account.UserID || current.Phone != account.Phone {
 		return errAccountCredentialsChanged
 	}
 
@@ -260,7 +266,7 @@ func (tm *TokenManager) refreshAuthorizationIfNeeded(account *models.Account, se
 		return nil
 	}
 
-	if refreshed.SSOToken != "" {
+	if !exchangeOnly && refreshed.SSOToken != "" {
 		if token, jwtErr := session.authForJWT.TyrzLoginContext(ctx, refreshed.SSOToken); jwtErr == nil && token != "" {
 			session.jwtToken = token
 			session.ssoToken = refreshed.SSOToken
@@ -286,6 +292,7 @@ func (tm *TokenManager) refreshAuthorizationIfNeeded(account *models.Account, se
 		}
 	}
 	session.authStr = sanitizeAuthValue(account.Auth)
+	tm.tokenCache.Delete(account.ID)
 	log.Printf("[TokenManager] 账号 %d authorization 已刷新并写入数据库", account.ID)
 	return nil
 }

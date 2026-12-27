@@ -16,12 +16,16 @@ type exchangeWarmSession struct {
 }
 
 func cloneExchangeWarmSession(base *exchangePreparedSession) *exchangePreparedSession {
-	jar, _ := cookiejar.New(nil)
-	endpoint, _ := url.Parse("https://m.mcloud.139.com")
-	if base.http.client.Jar != nil {
-		jar.SetCookies(endpoint, base.http.client.Jar.Cookies(endpoint))
+	var jar http.CookieJar
+	if !base.http.cookieFree {
+		legacyJar, _ := cookiejar.New(nil)
+		endpoint, _ := url.Parse("https://m.mcloud.139.com")
+		if base.http.client.Jar != nil {
+			legacyJar.SetCookies(endpoint, base.http.client.Jar.Cookies(endpoint))
+		}
+		jar = legacyJar
 	}
-	client := &http.Client{Timeout: base.http.client.Timeout, Transport: base.http.client.Transport, Jar: jar}
+	client := &http.Client{Timeout: base.http.client.Timeout, Transport: base.http.client.Transport, Jar: jar, CheckRedirect: base.http.client.CheckRedirect}
 	session := *base.http
 	session.client = client
 	session.captchaTID = ""

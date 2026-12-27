@@ -2,8 +2,6 @@ package services
 
 import (
 	coreapi "caiyun/internal/core/api"
-	"caiyun/internal/core/auth"
-	corehttp "caiyun/internal/core/http"
 	"caiyun/internal/models"
 	"caiyun/internal/repository"
 	"caiyun/internal/utils"
@@ -19,7 +17,7 @@ import (
 
 const (
 	exchangeRequestTimeout  = time.Minute
-	exchangeClientVersion   = coreapi.MarketClientVersion
+	exchangeClientVersion   = coreapi.ExchangeClientVersion
 	exchangeAppVersion      = exchangeClientVersion + ".0"
 	exchangeActivityID      = "sign_in_3"
 	exchangeSourceID        = "1097"
@@ -152,81 +150,76 @@ func performExchangePreparedContext(ctx context.Context, account *models.Exchang
 	}
 	if authCtx == nil {
 		var err error
-		authCtx, err = prepareExchangeAuth(account, tokenMgr)
+		authCtx, err = prepareExchangeAuthContext(ctx, account, tokenMgr)
 		if err != nil {
 			return preflightExchangeResult(err.Error(), false)
 		}
 		prepared.auth = authCtx
 	}
-	if authCtx.jwtToken == "" {
-		return preflightExchangeResult("JWT token 为空", false)
-	}
-
 	session := prepared.http
 	if session == nil {
 		session = newExchangeHTTPSessionContext(ctx, account, authCtx)
 		prepared.http = session
 	}
 	if err := ensureExchangeSessionLogin(ctx, session, authCtx); err != nil {
+		err = handleExchangeInitializationFailure(ctx, tokenMgr, account, authCtx, err)
 		return preflightExchangeResult(err.Error(), false)
+	}
+	if strings.TrimSpace(authCtx.jwtToken) == "" {
+		return preflightExchangeResult("活动 JWT 为空，未提交兑换", false)
 	}
 	return executeExchangeOnceContext(ctx, prizeID, authCtx, session, guards...)
 }
 
-func prepareExchangeAuth(account *models.ExchangeAccount, tokenMgr *TokenManager) (*exchangeAuthContext, error) {
+func prepareExchangeAuthContext(ctx context.Context, account *models.ExchangeAccount, tokenMgr *TokenManager) (*exchangeAuthContext, error) {
 	if tokenMgr == nil {
-		return prepareExchangeAuthWithProvider(account, nil)
+		return prepareExchangeAuthWithProviderContext(ctx, account, nil)
 	}
-	return prepareExchangeAuthWithProvider(account, tokenMgr)
+	return prepareExchangeAuthWithProviderContext(ctx, account, tokenMgr)
 }
 
 type exchangeTokenProvider interface {
-	GetToken(accountID uint) (*TokenInfo, error)
+	PrepareExchangeAuthorization(context.Context, *models.ExchangeAccount) (*exchangeAuthContext, error)
 }
 
-func prepareExchangeAuthWithProvider(account *models.ExchangeAccount, tokenMgr exchangeTokenProvider) (*exchangeAuthContext, error) {
-	return prepareExchangeAuthWithRefresh(account, tokenMgr, func(authValue, phone string) (string, string, error) {
-		client := corehttp.NewClient()
-		client.SetAuth(authValue)
-		return auth.NewAuth(client).GetJWTTokenWithSSOToken(phone)
-	})
+func prepareExchangeAuthWithProvider(account *models.ExchangeAccount, provider exchangeTokenProvider) (*exchangeAuthContext, error) {
+	return prepareExchangeAuthWithProviderContext(context.Background(), account, provider)
 }
 
-func prepareExchangeAuthWithRefresh(account *models.ExchangeAccount, tokenMgr exchangeTokenProvider, refresh func(string, string) (string, string, error)) (*exchangeAuthContext, error) {
+func prepareExchangeAuthWithProviderContext(ctx context.Context, account *models.ExchangeAccount, provider exchangeTokenProvider) (*exchangeAuthContext, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if account == nil {
-		return nil, fmt.Errorf("抢兑账号为空")
+		return nil, fmt.Errorf("抢兑账号为空，未提交兑换")
 	}
-	authStr := sanitizeAuthValue(account.Auth)
-	jwtToken := strings.TrimSpace(account.JWTToken)
-	ssoToken := ""
-
-	if tokenMgr != nil && account.AccountID > 0 {
-		tokenInfo, err := tokenMgr.GetToken(account.AccountID)
+	if _, err := loadExchangeSessionConfig(); err != nil {
+		return nil, fmt.Errorf("%w，未提交兑换", err)
+	}
+	credentials := &exchangeAuthContext{authorization: sanitizeAuthValue(account.Auth), jwtToken: strings.TrimSpace(account.JWTToken)}
+	if account.AccountID > 0 {
+		if provider == nil {
+			return nil, fmt.Errorf("缺少抢兑云盘账号管理器，未提交兑换")
+		}
+		managed, err := provider.PrepareExchangeAuthorization(ctx, account)
 		if err != nil {
-			return nil, fmt.Errorf("刷新抢兑账号 Token 失败: %w", err)
+			return nil, fmt.Errorf("准备抢兑账号授权失败，未提交兑换: %w", err)
 		}
-		if tokenInfo == nil || tokenInfo.JWTToken == "" {
-			return nil, fmt.Errorf("抢兑账号刷新后没有可用 JWT")
+		if managed == nil {
+			return nil, fmt.Errorf("抢兑账号授权为空，未提交兑换")
 		}
-		jwtToken = tokenInfo.JWTToken
-		ssoToken = tokenInfo.SSOToken
-		if tokenInfo.Auth != "" {
-			authStr = tokenInfo.Auth
-		}
+		copy := *managed
+		credentials = &copy
 	}
-
-	if (jwtToken == "" || ssoToken == "") && authStr != "" {
-		token, matchedSSOToken, err := refresh(authStr, account.Phone)
-		if err != nil {
-			return nil, fmt.Errorf("刷新抢兑会话失败，未提交兑换: %w", err)
-		}
-		jwtToken, ssoToken = strings.TrimSpace(token), strings.TrimSpace(matchedSSOToken)
+	credentials.authorization = sanitizeAuthValue(credentials.authorization)
+	credentials.ssoToken = "" // never reuse a ticket consumed by a previous login
+	if credentials.authorization == "" {
+		return nil, fmt.Errorf("抢兑账号授权为空，未提交兑换")
 	}
-	if jwtToken == "" || ssoToken == "" {
-		return nil, fmt.Errorf("抢兑登录会话缺少匹配的 JWT/SSO，未提交兑换")
-	}
-
-	return &exchangeAuthContext{jwtToken: jwtToken, ssoToken: ssoToken, authorization: authStr}, nil
+	return credentials, nil
 }
 
 func executeExchangeOnce(prizeID string, authCtx *exchangeAuthContext, session *exchangeHTTPSession, guards ...exchangeSubmissionGuard) exchangeAttemptResult {
@@ -256,20 +249,24 @@ func executeExchangeOnceContext(ctx context.Context, prizeID string, authCtx *ex
 		return result
 	}
 
-	// H5 checks prize eligibility before opening the captcha. Keep known account
-	// restrictions separate from the upstream's generic 610/GK rejection.
-	eligibility, eligibilityErr := fetchExchangeEligibilityContext(ctx, session, authCtx, prizeID)
-	if eligibilityErr != nil {
-		result.message, result.stop = fmt.Sprintf("兑换资格查询失败，未提交兑换: %v", eligibilityErr), true
-		return result
-	} else {
+	var eligibility *exchangeEligibility
+	var visitErr error
+	if !session.cookieFree {
+		// Retain the legacy preflight for explicitly constructed legacy sessions.
+		// Initialized production sessions follow the validated cookie-free
+		// getSlide -> exchangeV3 chain; eligibility is enforced by that command.
+		var eligibilityErr error
+		eligibility, eligibilityErr = fetchExchangeEligibilityContext(ctx, session, authCtx, prizeID)
+		if eligibilityErr != nil {
+			result.message, result.stop = fmt.Sprintf("兑换资格查询失败，未提交兑换: %v", eligibilityErr), true
+			return result
+		}
 		if reason := exchangeEligibilityBlockReason(eligibility); reason != "" {
 			result.message, result.stop = reason, true
 			return result
 		}
+		visitErr = prepareExchangeVisit(ctx, session, authCtx)
 	}
-
-	visitErr := prepareExchangeVisit(ctx, session, authCtx)
 	offset, solveInfo, err := obtainExchangeSlideOffsetContext(ctx, session, authCtx)
 	if err != nil {
 		result.message = fmt.Sprintf("滑块验证码识别失败：%v", err)
@@ -289,7 +286,7 @@ func executeExchangeOnceContext(ctx context.Context, prizeID string, authCtx *ex
 		return result
 	}
 	req.Host = "m.mcloud.139.com"
-	for key, value := range buildExchangeHeaders(authCtx, session, map[string]string{"isDeviceId": "true", "Origin": "https://m.mcloud.139.com"}) {
+	for key, value := range buildExchangeHeaders(authCtx, session, nil) {
 		req.Header.Set(key, value)
 	}
 
@@ -302,7 +299,7 @@ func executeExchangeOnceContext(ctx context.Context, prizeID string, authCtx *ex
 			return result
 		}
 	}
-	resp, err := session.client.Do(req)
+	resp, err := exchangeBusinessClient(session).Do(req)
 	if err != nil {
 		return unknownExchangeResult(fmt.Sprintf("请求失败：%v", err), result.execTime)
 	}
@@ -320,7 +317,7 @@ func executeExchangeOnceContext(ctx context.Context, prizeID string, authCtx *ex
 		statusCode = resp.StatusCode
 	}
 
-	if statusCode >= 400 {
+	if statusCode < 200 || statusCode >= 300 {
 		return unknownExchangeResult(fmt.Sprintf("请求返回异常 | http_status=%d | body=%s", statusCode, summarizeExchangeBody(body)), execTime)
 	}
 
@@ -331,16 +328,24 @@ func executeExchangeOnceContext(ctx context.Context, prizeID string, authCtx *ex
 		return unknownExchangeResult(fmt.Sprintf("解析响应失败：%v | http_status=%d | body=%s", err, statusCode, summarizeExchangeBody(body)), execTime)
 	}
 
-	msg := firstResponseValue(response, "msg", "message")
-	if msg == "" {
-		return unknownExchangeResult(fmt.Sprintf("响应格式错误 | http_status=%d | body=%s", statusCode, summarizeExchangeBody(body)), execTime)
+	code, validCode := exchangeResponseCode(response["code"])
+	if !validCode {
+		return unknownExchangeResult(fmt.Sprintf("响应格式错误：缺少有效业务码 | http_status=%d | body=%s", statusCode, summarizeExchangeBody(body)), execTime)
 	}
-	if !strings.EqualFold(strings.TrimSpace(msg), "success") {
+	msg := firstResponseValue(response, "msg", "message")
+	if code != "0" || isExchangeFailureText(msg) {
 		message := buildExchangeFailureMessage(statusCode, response, body)
+		if code == "614" {
+			// Invalidate this tuple, but never remint and repeat an already
+			// submitted command as the standalone script does.
+			session.loggedIn = false
+			session.bootstrapErr = fmt.Errorf("设备会话校验失败，需重新初始化活动会话，未提交兑换")
+			message += " | 设备会话校验失败，请检查所选初始化方式；本次不自动重提"
+		}
 		if solveInfo != "" {
 			message += " | " + solveInfo
 		}
-		return rejectedExchangeResult(message, execTime, isExchangeTerminalMessage(message))
+		return rejectedExchangeResult(message, execTime, isExchangeTerminalMessage(message) || code == "614")
 	}
 	if businessFailure := exchangeResponseBusinessFailure(response); businessFailure != "" {
 		normalizedResponse := make(map[string]interface{}, len(response)+1)
@@ -446,6 +451,23 @@ func exchangeResponseBusinessFailure(response map[string]interface{}) string {
 		return "兑换失败（业务码 " + code + "）"
 	}
 	return ""
+}
+
+func exchangeResponseCode(value interface{}) (string, bool) {
+	var text string
+	switch code := value.(type) {
+	case json.Number:
+		text = code.String()
+	case string:
+		text = strings.TrimSpace(code)
+	default:
+		return "", false
+	}
+	code, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		return "", false
+	}
+	return strconv.FormatInt(code, 10), true
 }
 
 func isExchangeSuccessCode(code string) bool {

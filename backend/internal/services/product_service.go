@@ -113,6 +113,10 @@ func syncProductsFromCloudContext(ctx context.Context, productRepo *repository.P
 		code = v
 	case float64:
 		code = int(v)
+	case json.Number:
+		if v.String() != "0" {
+			code = 1
+		}
 	case string:
 		if v != "0" {
 			code = 1

@@ -105,46 +105,31 @@ func (s *ExchangeScheduler) preheatAccountsForTasks(slot string, tasks []*models
 
 			limiter <- struct{}{}
 			start := time.Now()
-			tokenInfo, err := s.tokenMgr.GetToken(accountID)
+			authCtx, err := prepareExchangeAuthContext(s.executionContext(), &exchangeAccount, s.tokenMgr)
 			elapsed := time.Since(start).Milliseconds()
 			<-limiter
 
 			if err != nil {
-				log.Printf("【抢兑调度器】%s JWT 预热失败: 账号=%s, account=%d, 原因=%v, 耗时=%dms", slot, maskedAccountName, accountID, err, elapsed)
+				log.Printf("【抢兑调度器】%s 授权准备失败: 账号=%s, account=%d, 原因=%v, 耗时=%dms", slot, maskedAccountName, accountID, err, elapsed)
 				resultMu.Lock()
 				failureCount++
 				resultMu.Unlock()
 				return
 			}
-
-			if tokenInfo == nil || tokenInfo.JWTToken == "" {
-				reason := "JWT 为空"
-				if tokenInfo != nil && tokenInfo.ErrorMsg != "" {
-					reason = tokenInfo.ErrorMsg
-				}
-				log.Printf("【抢兑调度器】%s JWT 预热失败: 账号=%s, account=%d, 原因=%s, 耗时=%dms", slot, maskedAccountName, accountID, reason, elapsed)
-				resultMu.Lock()
-				failureCount++
-				resultMu.Unlock()
-				return
-			}
-			authCtx := &exchangeAuthContext{jwtToken: tokenInfo.JWTToken, ssoToken: tokenInfo.SSOToken, authorization: tokenInfo.Auth}
-			// Device profiling and HTTP/cookie initialization happen before :00,
-			// leaving the live captcha and submission on the critical path.
+			sourceAuth := authCtx.authorization
+			// Account/device initialization happens before :00, leaving only the
+			// live challenge and cookie-free submission on the critical path.
 			limiter <- struct{}{}
 			warmHTTP := newExchangeHTTPSessionContext(s.executionContext(), &exchangeAccount, authCtx)
 			warmErr := ensureExchangeSessionLogin(s.executionContext(), warmHTTP, authCtx)
 			<-limiter
 			if warmErr != nil {
+				warmErr = handleExchangeInitializationFailure(s.executionContext(), s.tokenMgr, &exchangeAccount, authCtx, warmErr)
 				log.Printf("【抢兑调度器】账号 %d 活动会话预热失败: %v", accountID, warmErr)
 				resultMu.Lock()
 				failureCount++
 				resultMu.Unlock()
 				return
-			}
-			sourceAuth := tokenInfo.Auth
-			if sourceAuth == "" {
-				sourceAuth = exchangeAccount.Auth
 			}
 			prepared := &exchangePreparedSession{auth: authCtx, http: warmHTTP, sourceAuth: sourceAuth}
 			for _, task := range accountTasks {
@@ -157,8 +142,8 @@ func (s *ExchangeScheduler) preheatAccountsForTasks(slot string, tasks []*models
 				slot,
 				maskedAccountName,
 				accountID,
-				tokenInfo.HealthStatus,
-				formatExchangeWarmupExpiry(tokenInfo.ExpiresAt),
+				"ready",
+				formatExchangeWarmupExpiry(jwtExpiresAt(authCtx.jwtToken)),
 				elapsed,
 			)
 			resultMu.Lock()

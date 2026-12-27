@@ -1,6 +1,8 @@
 package services
 
 import (
+	"caiyun/internal/core/exchangebrowser"
+	"caiyun/internal/models"
 	"context"
 	"errors"
 	"fmt"
@@ -63,29 +65,30 @@ func TestExchangeRejectsWeakMatchesAndUsesLatestChallengeSession(t *testing.T) {
 	}
 }
 
-func TestExchangeDeviceProfileFailureDoesNotInventDeviceHeadersOrCookies(t *testing.T) {
+func TestExchangeBrowserFailureDoesNotInventDeviceOrFallbackToRegistration(t *testing.T) {
 	profiles := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		profiles++
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"code":1900,"msg":"device unavailable"}`)
+		t.Error("browser failure fell back to manual device registration")
 	}))
 	defer server.Close()
 	t.Setenv("CAIYUN_SHUMEI_DEVICE_API", server.URL)
+	previous := initializeExchangeUpstreamSession
+	initializeExchangeUpstreamSession = func(context.Context, *models.ExchangeAccount, *exchangeAuthContext) (exchangebrowser.Session, error) {
+		return exchangebrowser.Session{}, errors.New("private-browser-url?token=fixture-secret")
+	}
+	t.Cleanup(func() { initializeExchangeUpstreamSession = previous })
 	auth := &exchangeAuthContext{jwtToken: "fixture-jwt"}
 	session := newExchangeHTTPSessionContext(context.Background(), nil, auth)
-	if profiles != 1 || session.deviceErr == nil || session.deviceID != "" {
-		t.Fatalf("profiles=%d device=%q err=%v", profiles, session.deviceID, session.deviceErr)
+	if profiles != 0 || session.bootstrapErr == nil || session.deviceID != "" || session.client.Jar != nil {
+		t.Fatalf("browser failure created a device or cookie session: requests=%d err=%v", profiles, session.bootstrapErr)
 	}
-	for key, value := range buildExchangeHeaders(auth, session, nil) {
-		if strings.EqualFold(key, "deviceid") {
-			t.Fatalf("device profile failure produced a fallback header: %q", value)
-		}
+	if strings.Contains(session.bootstrapErr.Error(), "fixture-secret") || !strings.Contains(session.bootstrapErr.Error(), "未提交兑换") {
+		t.Fatal("browser error exposed private data or lost its submission boundary")
 	}
-	endpoint, _ := http.NewRequest("GET", "https://m.mcloud.139.com", nil)
-	for _, cookie := range session.client.Jar.Cookies(endpoint.URL) {
-		if strings.HasPrefix(cookie.Name, ".thumbcache_") {
-			t.Fatalf("device profile failure produced a fallback cookie: %s", cookie.Name)
+	for key := range buildExchangeHeaders(auth, session, nil) {
+		if strings.EqualFold(key, "deviceid") || strings.EqualFold(key, "cookie") || strings.EqualFold(key, "authorization") {
+			t.Fatalf("browser failure produced a forbidden header: %s", key)
 		}
 	}
 }

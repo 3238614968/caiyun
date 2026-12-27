@@ -12,45 +12,40 @@ import (
 )
 
 type stubExchangeTokenProvider struct {
-	info *TokenInfo
+	info *exchangeAuthContext
 	err  error
 }
 
-func (s stubExchangeTokenProvider) GetToken(uint) (*TokenInfo, error) { return s.info, s.err }
+func (s stubExchangeTokenProvider) PrepareExchangeAuthorization(context.Context, *models.ExchangeAccount) (*exchangeAuthContext, error) {
+	return s.info, s.err
+}
 
-func TestExchangeAuthDoesNotReuseStaleJWTAfterManagedRefreshFailure(t *testing.T) {
+func TestExchangeAuthDoesNotFallbackAfterManagedAuthorizationFailure(t *testing.T) {
 	account := &models.ExchangeAccount{AccountID: 7, JWTToken: "stale-jwt", Auth: "Basic stale-auth"}
 	if _, err := prepareExchangeAuthWithProvider(account, stubExchangeTokenProvider{err: errors.New("refresh failed")}); err == nil {
-		t.Fatal("managed refresh failure must stop exchange instead of using stale JWT")
+		t.Fatal("managed authorization failure must stop instead of using stale rule credentials")
 	}
-	ctx, err := prepareExchangeAuthWithProvider(account, stubExchangeTokenProvider{info: &TokenInfo{
-		JWTToken: "fresh-jwt", SSOToken: "fresh-sso", Auth: "Basic fresh-auth",
-	}})
-	if err != nil || ctx.jwtToken != "fresh-jwt" || ctx.ssoToken != "fresh-sso" {
-		t.Fatalf("managed exchange credentials = %+v, err = %v", ctx, err)
+	managed := &exchangeAuthContext{authorization: "Basic fresh-auth", ssoToken: "already-consumed"}
+	credentials, err := prepareExchangeAuthWithProvider(account, stubExchangeTokenProvider{info: managed})
+	if err != nil || credentials.authorization != "Basic fresh-auth" || credentials.jwtToken != "" || credentials.ssoToken != "" || managed.ssoToken != "already-consumed" || credentials == managed {
+		t.Fatal("preparation required a legacy JWT/SSO or mutated shared managed credentials")
+	}
+	for _, info := range []*exchangeAuthContext{nil, {}, {jwtToken: "old-jwt"}} {
+		if _, err := prepareExchangeAuthWithProvider(account, stubExchangeTokenProvider{info: info}); err == nil {
+			t.Fatal("missing managed authorization fell back to stale rule credentials")
+		}
 	}
 }
 
-func TestUnmanagedExchangeRefreshRequiresAMatchedFreshSession(t *testing.T) {
-	for _, mode := range []string{"failure", "missing-sso", "success"} {
-		account := &models.ExchangeAccount{JWTToken: "old-jwt", Auth: "Basic current-auth"}
-		got, err := prepareExchangeAuthWithRefresh(account, nil, func(string, string) (string, string, error) {
-			switch mode {
-			case "failure":
-				return "", "", errors.New("refresh failed")
-			case "missing-sso":
-				return "new-jwt", "", nil
-			default:
-				return "new-jwt", "new-sso", nil
-			}
-		})
-		if mode == "success" {
-			if err != nil || got.jwtToken != "new-jwt" || got.ssoToken != "new-sso" {
-				t.Fatalf("bad fresh session: %v", err)
-			}
-		} else if err == nil || got != nil {
-			t.Fatal("used an incomplete or stale session")
+func TestUnmanagedExchangeRequiresAuthorizationNotLegacyJWTOrSSO(t *testing.T) {
+	for _, account := range []*models.ExchangeAccount{nil, {}, {JWTToken: "old-jwt"}, {AccountID: 7, Auth: "Basic fixture-auth"}} {
+		if _, err := prepareExchangeAuthWithProvider(account, nil); err == nil {
+			t.Fatal("incomplete account or missing manager was accepted")
 		}
+	}
+	credentials, err := prepareExchangeAuthWithProvider(&models.ExchangeAccount{Auth: "Basic fixture-auth"}, nil)
+	if err != nil || credentials.authorization != "Basic fixture-auth" || credentials.jwtToken != "" || credentials.ssoToken != "" {
+		t.Fatal("unmanaged preparation required an obsolete login pair")
 	}
 }
 
@@ -99,7 +94,7 @@ func TestBuildExchangeV3RequestMatchesCapturedContract(t *testing.T) {
 	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	if body["prizeId"] != float64(12345) || body["client"] != "app" || body["puzzleOffset"] != float64(327) || body["clientVersion"] != "13.2.5" || body["smsCode"] != "" || body["deviceId"] != "fixture-device" {
+	if body["prizeId"] != float64(12345) || body["client"] != "app" || body["puzzleOffset"] != float64(327) || body["clientVersion"] != "13.4.3" || body["smsCode"] != "" || body["deviceId"] != "fixture-device" {
 		t.Fatalf("unexpected exchange body: %+v", body)
 	}
 }

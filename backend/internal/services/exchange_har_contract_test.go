@@ -2,12 +2,12 @@ package services
 
 import (
 	"caiyun/internal/core/shumei"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -16,9 +16,9 @@ import (
 	"testing"
 )
 
-// Replays the HAR's contract with synthetic credentials and server sessions.
-// Only the public challenge images are copied from entries[1794]; no live
-// requests or captured device IDs/cookies are used.
+// Preserve the old captured-cookie flow as an explicit legacy fixture. The
+// browser-minted production path is covered separately and must not use cookies.
+// Only public images and synthetic credentials/session values are used here.
 func TestExchangeCapturedFlowUsesVariablePrizeAndServerCookie(t *testing.T) {
 	load := func(name string) string {
 		data, err := os.ReadFile("../core/slider/testdata/har-success-" + name + ".png")
@@ -140,11 +140,20 @@ func TestExchangeCapturedFlowUsesVariablePrizeAndServerCookie(t *testing.T) {
 			t.Setenv("CAIYUN_EXCHANGE_SLIDE_SOLVER", "builtin")
 			t.Setenv("CAIYUN_EXCHANGE_SLIDE_MIN_CONFIDENCE", "0.75")
 			auth := &exchangeAuthContext{jwtToken: jwt, ssoToken: "fixture-sso", authorization: "Basic " + basic}
-			session := newExchangeHTTPSessionContext(context.Background(), nil, auth)
+			jar, _ := cookiejar.New(nil)
+			origin, _ := url.Parse("https://m.mcloud.139.com")
+			jar.SetCookies(origin, []*http.Cookie{
+				{Name: "jwtToken", Value: jwt, Path: "/", Secure: true},
+				{Name: "userDomainId", Value: "fixture-domain", Path: "/", Secure: true},
+				{Name: "cookieTokenKey", Value: url.QueryEscape(basic), Path: "/", Secure: true},
+				{Name: shumei.DeviceCookieName(), Value: "fixture-device", Path: "/", Secure: true},
+				{Name: "smidV2", Value: strings.Repeat("a", 63), Path: "/", Secure: true},
+				{Name: "JSESSIONID", Value: "session-at-login", Path: "/", Secure: true},
+			})
 			target, _ := url.Parse(server.URL)
-			session.client.Transport = &exchangeRewriteRoundTripper{base: http.DefaultTransport, targetURL: target}
-			if err := ensureExchangeSessionLogin(context.Background(), session, auth); err != nil {
-				t.Fatal(err)
+			session := &exchangeHTTPSession{
+				client:   &http.Client{Jar: jar, Transport: &exchangeRewriteRoundTripper{base: http.DefaultTransport, targetURL: target}},
+				deviceID: "Bfixture-device", userAgent: "legacy-fixture", loggedIn: true,
 			}
 			result := executeExchangeOnce(tc.prizeID, auth, session)
 			wantSteps := []string{"/ycloud/signin/page/receivePrizeDetails", "/ycloud/visitlog/journaling", "/ycloud/auth-service/slide/getSlide", "/ycloud/signin/page/exchangeV3"}

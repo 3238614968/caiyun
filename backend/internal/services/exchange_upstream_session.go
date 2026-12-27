@@ -1,24 +1,23 @@
-// Exchange upstream session owns HTTP client, device identity, cookies and request headers.
-// It is kept separate from exchange orchestration so upstream transport changes
-// do not affect scheduling or state transition logic.
+// Exchange upstream session keeps account/device initialization separate from
+// the cookie-free HTTP challenge/submission path.
 package services
 
 import (
-	coreapi "caiyun/internal/core/api"
 	"caiyun/internal/core/auth"
+	"caiyun/internal/core/exchangebrowser"
 	corehttp "caiyun/internal/core/http"
-	"caiyun/internal/core/shumei"
 	"caiyun/internal/models"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
-	"net/http/cookiejar"
-	"net/url"
 	"strings"
 	"time"
 )
+
+const exchangeBusinessReferer = "https://m.mcloud.139.com/portal/mobilecloud/index.html?path=newsignin"
 
 type exchangeHTTPSession struct {
 	client       *http.Client
@@ -29,7 +28,11 @@ type exchangeHTTPSession struct {
 	deviceErr    error
 	bootstrapErr error
 	loggedIn     bool
+	cookieFree   bool
 }
+
+// Tests replace the whole initializer, never a real account's device data.
+var initializeExchangeUpstreamSession = initializeExchangeUpstreamSessionContext
 
 func newExchangeHTTPSession(account *models.ExchangeAccount, authCtx *exchangeAuthContext) *exchangeHTTPSession {
 	return newExchangeHTTPSessionContext(context.Background(), account, authCtx)
@@ -39,155 +42,132 @@ func newExchangeHTTPSessionContext(ctx context.Context, account *models.Exchange
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	jar, _ := cookiejar.New(nil)
-	client := &http.Client{
-		Timeout: exchangeRequestTimeout,
-		Jar:     jar,
-	}
-
-	userAgent := coreapi.MarketUserAgent
-	// Cached JWT lifetimes do not imply that the SSO used to obtain them is
-	// still valid. Get a fresh page token before registering the page device.
-	if account != nil && authCtx != nil && authCtx.authorization != "" {
-		c := corehttp.NewClient()
-		c.SetAuth(authCtx.authorization)
-		phone := account.Phone
-		if parsed, err := auth.ParseToken(authCtx.authorization); err == nil {
-			phone = parsed.Phone
-		}
-		ssoCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		fresh, err := auth.NewAuth(c).QuerySpecTokenForJWTContext(ssoCtx, phone)
-		cancel()
-		if err != nil || fresh == "" {
-			return &exchangeHTTPSession{client: client, bootstrapErr: fmt.Errorf("获取活动页面 SSO 失败，未提交兑换")}
-		}
-		authCtx.ssoToken = fresh
-	}
-	referer := buildExchangeReferer(authCtx)
-	deviceID := ""
-	var deviceErr error
-	deviceCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	if fetchedDeviceID, err := shumei.FetchDeviceIDWithUserAgent(deviceCtx, client, "", userAgent); err == nil && strings.TrimSpace(fetchedDeviceID) != "" {
-		deviceID = fetchedDeviceID
-	} else {
-		if err != nil {
-			deviceErr = fmt.Errorf("设备认证失败，未提交兑换: %w", err)
-		} else {
-			deviceErr = fmt.Errorf("设备认证失败，设备标识为空，未提交兑换")
-		}
-	}
-	cancel()
-
 	session := &exchangeHTTPSession{
-		client:    client,
-		deviceID:  shumei.NormalizeDeviceID(deviceID),
-		deviceErr: deviceErr,
-		userAgent: userAgent,
-		referer:   referer,
+		client: &http.Client{
+			Timeout: exchangeRequestTimeout,
+			// Neither browser cookies nor a redirected submission belong in the
+			// independently authenticated business HTTP session.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		userAgent:  exchangebrowser.DefaultUserAgent,
+		referer:    exchangeBusinessReferer,
+		cookieFree: true,
 	}
-	seedExchangeAuthCookies(session, authCtx)
+	if authCtx == nil {
+		session.bootstrapErr = fmt.Errorf("缺少抢兑登录凭据，未提交兑换")
+		return session
+	}
+	if err := ctx.Err(); err != nil {
+		session.bootstrapErr = fmt.Errorf("活动初始化已取消，未提交兑换: %w", err)
+		return session
+	}
+	mintCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	fresh, err := initializeExchangeUpstreamSession(mintCtx, account, authCtx)
+	if err == nil {
+		err = mintCtx.Err()
+	}
+	if err != nil {
+		if mintCtx.Err() != nil {
+			session.bootstrapErr = fmt.Errorf("活动会话初始化未完成，未提交兑换: %w", mintCtx.Err())
+		} else if errors.Is(err, auth.ErrCredentialExpired) {
+			session.bootstrapErr = fmt.Errorf("抢兑账号授权已到期，未提交兑换: %w", auth.ErrCredentialExpired)
+		} else if errors.Is(err, errExchangeSessionConfig) {
+			session.bootstrapErr = fmt.Errorf("%w，未提交兑换", errExchangeSessionConfig)
+		} else {
+			// Do not propagate template paths, CDP URLs, response bodies, or credentials.
+			session.bootstrapErr = fmt.Errorf("活动会话初始化失败，未提交兑换；请检查账号及所选设备模板或浏览器配置")
+		}
+		return session
+	}
+	if strings.TrimSpace(fresh.JWTToken) == "" || strings.TrimSpace(fresh.DeviceID) == "" || strings.TrimSpace(fresh.UserAgent) == "" {
+		session.bootstrapErr = fmt.Errorf("活动会话不完整，未提交兑换")
+		return session
+	}
+	if before, after := exchangeUserDomainID(authCtx.jwtToken), exchangeUserDomainID(fresh.JWTToken); before != "" && before != after {
+		session.bootstrapErr = fmt.Errorf("活动会话账号不匹配，未提交兑换")
+		return session
+	}
+	if expires := jwtExpiresAt(fresh.JWTToken); !expires.IsZero() && !expires.After(time.Now().Add(15*time.Second)) {
+		session.bootstrapErr = fmt.Errorf("活动 JWT 已过期或即将过期，未提交兑换")
+		return session
+	}
+	authCtx.jwtToken = fresh.JWTToken
+	// Initialization already consumed its SSO ticket. It must not be replayed
+	// by another login or exposed in the business Referer.
+	authCtx.ssoToken = ""
+	session.deviceID, session.userAgent = fresh.DeviceID, fresh.UserAgent
+	session.loggedIn = true
 	return session
 }
 
+func initializeExchangeBrowserSessionContext(ctx context.Context, phone, authorization string) (exchangebrowser.Session, error) {
+	client := corehttp.NewClient()
+	client.SetAuth(authorization)
+	ssoCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	sso, err := auth.NewAuth(client).QuerySpecTokenForJWTContext(ssoCtx, phone)
+	cancel()
+	if err != nil || strings.TrimSpace(sso) == "" {
+		if errors.Is(err, auth.ErrCredentialExpired) {
+			return exchangebrowser.Session{}, auth.ErrCredentialExpired
+		}
+		if ctx.Err() != nil {
+			return exchangebrowser.Session{}, ctx.Err()
+		}
+		return exchangebrowser.Session{}, fmt.Errorf("获取活动页面单次 SSO 失败")
+	}
+	return exchangebrowser.Mint(ctx, sso)
+}
+
 func ensureExchangeSessionLogin(ctx context.Context, session *exchangeHTTPSession, credentials *exchangeAuthContext) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if session == nil {
+		return fmt.Errorf("缺少活动 HTTP 会话，未提交兑换")
+	}
 	if session.bootstrapErr != nil {
 		return session.bootstrapErr
 	}
 	if session.deviceErr != nil {
 		return session.deviceErr
 	}
-	if session.loggedIn {
-		return nil
+	if credentials == nil || !session.loggedIn {
+		return fmt.Errorf("活动会话尚未初始化，未提交兑换")
 	}
-	if credentials == nil {
-		return fmt.Errorf("缺少活动登录凭据，未提交兑换")
-	}
-	warmExchangePortal(ctx, session, credentials)
-	loginCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	token, err := auth.LoginH5Session(loginCtx, session.client, credentials.ssoToken, session.userAgent, session.referer)
-	if err != nil {
-		session.bootstrapErr = fmt.Errorf("活动会话初始化失败，未提交兑换: %w", err)
-		return session.bootstrapErr
-	}
-	if before, after := exchangeUserDomainID(credentials.jwtToken), exchangeUserDomainID(token); before != "" && before != after {
-		session.bootstrapErr = fmt.Errorf("活动会话账号不匹配，未提交兑换")
-		return session.bootstrapErr
-	}
-	credentials.jwtToken = token
-	seedExchangeAuthCookies(session, credentials)
-	session.loggedIn = true
 	return nil
 }
 
-// HAR HTTP/2 cookie fields are repeated header entries, not a single map value.
-// Retain current account cookies alongside the SDK and server-issued cookies.
-func seedExchangeAuthCookies(session *exchangeHTTPSession, authCtx *exchangeAuthContext) {
-	if session == nil || session.client == nil || session.client.Jar == nil || authCtx == nil {
-		return
+func exchangeBusinessClient(session *exchangeHTTPSession) *http.Client {
+	if !session.cookieFree {
+		return session.client
 	}
-	u, _ := url.Parse("https://m.mcloud.139.com/")
-	var cookies []*http.Cookie
-	if authCtx.jwtToken != "" {
-		cookies = append(cookies, &http.Cookie{Name: "jwtToken", Value: authCtx.jwtToken, Path: "/", Secure: true})
-		if domain := exchangeUserDomainID(authCtx.jwtToken); domain != "" {
-			cookies = append(cookies, &http.Cookie{Name: "userDomainId", Value: domain, Path: "/", Secure: true})
-		}
-	}
-	payload := strings.TrimSpace(authCtx.authorization)
-	if len(payload) >= 6 && strings.EqualFold(payload[:6], "Basic ") {
-		payload = strings.TrimSpace(payload[6:])
-	}
-	if decoded, err := base64.StdEncoding.DecodeString(payload); err == nil && strings.Count(string(decoded), ":") >= 2 {
-		cookies = append(cookies, &http.Cookie{Name: "cookieTokenKey", Value: url.QueryEscape(payload), Path: "/", Secure: true})
-	}
-	session.client.Jar.SetCookies(u, cookies)
-}
-
-func buildExchangeReferer(authCtx *exchangeAuthContext) string {
-	values := url.Values{}
-	values.Set("path", "newsignin")
-	values.Set("sourceid", exchangeSourceID)
-	values.Set("enableShare", "1")
-	if authCtx != nil && authCtx.ssoToken != "" {
-		values.Set("token", authCtx.ssoToken)
-	}
-	values.Set("targetSourceId", exchangeTargetSourceID)
-	return "https://m.mcloud.139.com/portal/mobilecloud/index.html?" + values.Encode()
+	client := *session.client
+	client.Jar = nil
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &client
 }
 
 func buildExchangeHeaders(authCtx *exchangeAuthContext, session *exchangeHTTPSession, extra map[string]string) map[string]string {
-	userAgent := coreapi.MarketUserAgent
-	referer := buildExchangeReferer(authCtx)
-	if session != nil {
-		if session.userAgent != "" {
-			userAgent = session.userAgent
-		}
-		if session.referer != "" {
-			referer = session.referer
-		}
+	userAgent := exchangebrowser.DefaultUserAgent
+	if session != nil && session.userAgent != "" {
+		userAgent = session.userAgent
 	}
-
 	headers := map[string]string{
-		"Host":             "m.mcloud.139.com",
-		"Accept":           "*/*",
-		"Origin":           "https://m.mcloud.139.com",
-		"Accept-Language":  "zh,zh-CN;q=0.9,en-US;q=0.8,en;q=0.7",
-		"Cache-Control":    "no-cache",
-		"ShowLoading":      "true",
-		"Content-Type":     "application/json;charset=UTF-8",
-		"appversion":       exchangeAppVersion,
-		"User-Agent":       userAgent,
-		"activityid":       exchangeActivityID,
-		"x-requested-with": "com.chinamobile.mcloud",
-		"Referer":          referer,
+		"Content-Type": "application/json;charset=UTF-8",
+		"User-Agent":   userAgent,
+		"activityId":   exchangeActivityID,
+		"Origin":       "https://m.mcloud.139.com",
+		"Referer":      exchangeBusinessReferer,
 	}
 	if authCtx != nil && authCtx.jwtToken != "" {
-		headers["jwttoken"] = authCtx.jwtToken
+		headers["jwtToken"] = authCtx.jwtToken
 	}
-	// A response trace header is not a challenge token. The successful HAR's
-	// exchange request does not echo x-yun-tid from an earlier response.
 	for key, value := range extra {
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "cookie", "authorization", "x-yun-tid", "deviceid", "isdeviceid":
+			continue
+		}
 		if strings.TrimSpace(value) != "" {
 			headers[key] = value
 		}
