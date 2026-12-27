@@ -119,10 +119,7 @@ type ExchangeMonthlyGuardRow struct {
 }
 
 func (r *ExchangeRecordRepository) monthlyGuardQuery(scopes []ExchangeRecordScope, start, end time.Time) *gorm.DB {
-	pairs := make([][]any, len(scopes))
-	for i, scope := range scopes {
-		pairs[i] = []any{scope.UserID, scope.RuleID}
-	}
+	pairs := newMonthlyGuardScopePairs(scopes)
 	return r.db.Model(&models.ExchangeRecord{}).
 		Select("exchange_records.user_id", "exchange_records.exchange_rule_id", "exchange_records.prize_name",
 			"exchange_records.status", "exchange_records.outcome", "exchange_records.message").

@@ -91,7 +91,13 @@ func exchangeCategoryMonthlySeries(category string) exchangeMonthlySeries {
 }
 
 func normalizeExchangeSeriesText(text string) string {
-	return exchangeSeriesTextReplacer.Replace(strings.TrimSpace(strings.ToLower(text)))
+	// Keep lowercase/UTF-8 decoding and trim in their original order. The
+	// generic replacer allocates even for canonical categories with no match.
+	text = strings.TrimSpace(strings.ToLower(text))
+	if !strings.ContainsAny(text, " \t\r\n-_") && !strings.Contains(text, "　") {
+		return text
+	}
+	return exchangeSeriesTextReplacer.Replace(text)
 }
 
 func isExchangeMonthlySeriesLockMessage(message string) bool {
@@ -316,9 +322,9 @@ func (s *ExchangeScheduler) filterTasksByMonthlySeriesGuard(slot string, tasks [
 	}
 
 	type candidate struct {
-		task   *models.ExchangeTask
-		series exchangeMonthlySeries
-		key    monthlySeriesGuardKey
+		task        *models.ExchangeTask
+		key         monthlySeriesGuardKey
+		seriesLabel string
 	}
 	candidates := make([]candidate, 0, len(tasks))
 	scopes := make([]repository.ExchangeRecordScope, 0, len(tasks))
@@ -329,7 +335,7 @@ func (s *ExchangeScheduler) filterTasksByMonthlySeriesGuard(slot string, tasks [
 		}
 		series := exchangeMonthlySeriesForProduct(exchangeTaskProductSnapshot(s.productRepo, task), task.PrizeName)
 		scope := repository.ExchangeRecordScope{UserID: task.UserID, RuleID: task.ExchangeAccountID}
-		candidates = append(candidates, candidate{task: task, series: series, key: monthlySeriesGuardKey{scope: scope, series: series.Key}})
+		candidates = append(candidates, candidate{task: task, key: monthlySeriesGuardKey{scope: scope, series: series.Key}, seriesLabel: series.Label})
 		if series.Key != "" && !seenScopes[scope] {
 			seenScopes[scope] = true
 			scopes = append(scopes, scope)
@@ -363,10 +369,17 @@ func (s *ExchangeScheduler) filterTasksByMonthlySeriesGuard(slot string, tasks [
 	}
 
 	filtered := make([]*models.ExchangeTask, 0, len(candidates))
-	scheduledSeries := make(map[monthlySeriesGuardKey]string)
+	// Empty/nonblocking history usually schedules at least one series per
+	// scope. Use unique scopes as a conservative local capacity hint, not the
+	// potentially duplicate-heavy task count; blocked batches keep lazy growth.
+	scheduledCapacity := 0
+	if len(locked) == 0 {
+		scheduledCapacity = len(scopes)
+	}
+	scheduledSeries := make(map[monthlySeriesGuardKey]string, scheduledCapacity)
 	for _, item := range candidates {
 		task := item.task
-		if item.series.Key == "" {
+		if item.key.series == "" {
 			filtered = append(filtered, task)
 			continue
 		}
@@ -377,7 +390,8 @@ func (s *ExchangeScheduler) filterTasksByMonthlySeriesGuard(slot string, tasks [
 			continue
 		}
 		if record := locked[item.key]; record != nil {
-			s.annotateMonthlySeriesSkip(task, monthlyGuardRowBlockReason(task, item.series, record, end))
+			series := exchangeMonthlySeries{Key: item.key.series, Label: item.seriesLabel}
+			s.annotateMonthlySeriesSkip(task, monthlyGuardRowBlockReason(task, series, record, end))
 			continue
 		}
 		scheduledSeries[item.key] = task.PrizeName
