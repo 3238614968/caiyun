@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"caiyun/internal/models"
+	"caiyun/internal/repository"
 	"gorm.io/gorm"
 )
 
@@ -74,7 +75,7 @@ func TestMonthlySlotGuardKeepsSeriesOwnersAndReasonsIsolated(t *testing.T) {
 	queries := 0
 	scheduler, db := newSlotGuardFixture(t, func(tx *gorm.DB) {
 		queries++
-		*tx.Statement.Dest.(*[]*models.ExchangeRecord) = records
+		*tx.Statement.Dest.(*[]*repository.ExchangeMonthlyGuardRow) = guardFixtureRows(records)
 	})
 	var messages []string
 	if err := db.Callback().Update().After("gorm:update").Register("test:guard-annotations", func(tx *gorm.DB) {
@@ -102,7 +103,7 @@ func TestMonthlySlotGuardDoesNotReuseOldReadsOrReplaceExecutionRecheck(t *testin
 	queries := 0
 	scheduler, _ := newSlotGuardFixture(t, func(tx *gorm.DB) {
 		queries++
-		*tx.Statement.Dest.(*[]*models.ExchangeRecord) = records
+		*tx.Statement.Dest.(*[]*repository.ExchangeMonthlyGuardRow) = guardFixtureRows(records)
 	})
 	if got := scheduler.filterTasksByMonthlySeriesGuard("16:00", []*models.ExchangeTask{task}); len(got) != 1 {
 		t.Fatal("empty history blocked task")

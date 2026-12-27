@@ -18,7 +18,7 @@ var exchangeBenchmarkAccountCounts = []int{1, 10, 50, 100, 500, 1000}
 type multiAccountGuardFixture struct {
 	scheduler *ExchangeScheduler
 	tasks     []*models.ExchangeTask
-	records   map[repository.ExchangeRecordScope][]*models.ExchangeRecord
+	records   map[repository.ExchangeRecordScope][]*repository.ExchangeMonthlyGuardRow
 	queries   int
 	rows      int
 }
@@ -29,20 +29,18 @@ func newMultiAccountGuardFixture(t testing.TB, accounts, historyPerAccount int) 
 	t.Helper()
 	fixture := &multiAccountGuardFixture{
 		tasks:   guardFixtureTasks(accounts),
-		records: make(map[repository.ExchangeRecordScope][]*models.ExchangeRecord, accounts),
+		records: make(map[repository.ExchangeRecordScope][]*repository.ExchangeMonthlyGuardRow, accounts),
 	}
-	start, _ := exchangeMonthlyWindow(time.Now())
 	for i := range accounts {
 		task := fixture.tasks[2*i]
 		scope := repository.ExchangeRecordScope{UserID: task.UserID, RuleID: task.ExchangeAccountID}
-		records := make([]*models.ExchangeRecord, historyPerAccount)
+		records := make([]*repository.ExchangeMonthlyGuardRow, historyPerAccount)
 		for j := range records {
 			productTask := fixture.tasks[2*i+j%2]
-			records[j] = &models.ExchangeRecord{
-				ID: uint(i*historyPerAccount + historyPerAccount - j), UserID: scope.UserID, ExchangeAccountID: scope.RuleID,
-				PrizeName: productTask.PrizeName, Product: &productTask.Product,
+			records[j] = &repository.ExchangeMonthlyGuardRow{
+				UserID: scope.UserID, ExchangeAccountID: scope.RuleID, PrizeName: productTask.PrizeName,
+				ProductID: productTask.Product.ID, ProductCategory: productTask.Product.Category,
 				Status: "failed", Outcome: "rejected", Message: "奖品单日已耗尽",
-				CreatedAt: start.Add(time.Duration(historyPerAccount-j) * time.Second),
 			}
 		}
 		fixture.records[scope] = records
@@ -56,7 +54,7 @@ func newMultiAccountGuardFixture(t testing.TB, accounts, historyPerAccount int) 
 		if pairs > monthlyGuardScopeBatchSize {
 			t.Fatalf("unbounded query: %d owner/rule pairs", pairs)
 		}
-		rows := make([]*models.ExchangeRecord, 0, pairs*historyPerAccount)
+		rows := make([]*repository.ExchangeMonthlyGuardRow, 0, pairs*historyPerAccount)
 		for i := 0; i < len(vars)-2; i += 2 {
 			user, userOK := vars[i].(uint)
 			rule, ruleOK := vars[i+1].(uint)
@@ -67,7 +65,7 @@ func newMultiAccountGuardFixture(t testing.TB, accounts, historyPerAccount int) 
 			// on every query. Per-scope history retains newest-first ordering.
 			rows = append(rows, fixture.records[repository.ExchangeRecordScope{UserID: user, RuleID: rule}]...)
 		}
-		*tx.Statement.Dest.(*[]*models.ExchangeRecord) = rows
+		*tx.Statement.Dest.(*[]*repository.ExchangeMonthlyGuardRow) = rows
 		fixture.queries++
 		fixture.rows += len(rows)
 	})

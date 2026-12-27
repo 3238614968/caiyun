@@ -61,9 +61,30 @@ func TestMonthlyGuardJoinedRecordsPreserveScopeMonthAndRemovedProducts(t *testin
 	if got[0].UserID != 7 || got[0].ExchangeAccountID != 11 || got[1].UserID != 8 || got[1].ExchangeAccountID != 12 || got[1].Outcome != "unknown" {
 		t.Fatal("record identity or unknown-submission protection lost")
 	}
+	rows, err := repo.FindMonthlyGuardRows([]ExchangeRecordScope{{UserID: 7, RuleID: 11}, {UserID: 8, RuleID: 12}}, start, end)
+	if err != nil || len(rows) != len(got) || queries != 2 {
+		t.Fatalf("flat projection lost records: rows=%+v queries=%d err=%v", rows, queries, err)
+	}
+	for i, row := range rows {
+		record := got[i]
+		if row.UserID != record.UserID || row.ExchangeAccountID != record.ExchangeAccountID || row.PrizeName != record.PrizeName ||
+			row.Status != record.Status || row.Outcome != record.Outcome || row.Message != record.Message {
+			t.Fatalf("flat row %d differs from the model-shaped reader: %+v / %+v", i, row, record)
+		}
+		if record.Product == nil {
+			if row.ProductID != 0 || row.ProductCategory != "" {
+				t.Fatalf("missing product inherited a previous row's category: %+v", row)
+			}
+		} else if row.ProductID != record.Product.ID || row.ProductCategory != record.Product.Category {
+			t.Fatalf("joined product aliases decoded incorrectly: %+v", row)
+		}
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := repo.WithContext(ctx).FindMonthlyGuardRecords([]ExchangeRecordScope{{UserID: 7, RuleID: 11}}, start, end); !errors.Is(err, context.Canceled) {
 		t.Fatalf("query ignored cancellation: %v", err)
+	}
+	if _, err := repo.WithContext(ctx).FindMonthlyGuardRows([]ExchangeRecordScope{{UserID: 7, RuleID: 11}}, start, end); !errors.Is(err, context.Canceled) {
+		t.Fatalf("flat query ignored cancellation: %v", err)
 	}
 }
