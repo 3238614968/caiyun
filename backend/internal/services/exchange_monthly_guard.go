@@ -16,7 +16,7 @@ type exchangeMonthlySeries struct {
 }
 
 type monthlySeriesGuardKey struct {
-	scope  repository.ExchangeRecordScope
+	scope  int // invocation-local index of the paired owner/rule scope
 	series string
 }
 
@@ -328,18 +328,28 @@ func (s *ExchangeScheduler) filterTasksByMonthlySeriesGuard(slot string, tasks [
 	}
 	candidates := make([]candidate, 0, len(tasks))
 	scopes := make([]repository.ExchangeRecordScope, 0, len(tasks))
-	seenScopes := make(map[repository.ExchangeRecordScope]bool)
+	scopeIndexes := make(map[repository.ExchangeRecordScope]int)
+	var memo exchangeCandidateSeriesMemo
 	for _, task := range tasks {
 		if task == nil {
 			continue
 		}
-		series := exchangeMonthlySeriesForProduct(exchangeTaskProductSnapshot(s.productRepo, task), task.PrizeName)
-		scope := repository.ExchangeRecordScope{UserID: task.UserID, RuleID: task.ExchangeAccountID}
-		candidates = append(candidates, candidate{task: task, key: monthlySeriesGuardKey{scope: scope, series: series.Key}, seriesLabel: series.Label})
-		if series.Key != "" && !seenScopes[scope] {
-			seenScopes[scope] = true
-			scopes = append(scopes, scope)
+		// Still refresh each product independently. Only pure classification
+		// may reuse a raw category/name pair within this invocation.
+		series := memo.get(exchangeTaskProductSnapshot(s.productRepo, task), task.PrizeName)
+		scopeIndex := 0
+		if series.Key != "" {
+			scope := repository.ExchangeRecordScope{UserID: task.UserID, RuleID: task.ExchangeAccountID}
+			var exists bool
+			scopeIndex, exists = scopeIndexes[scope]
+			if !exists {
+				scopeIndex = len(scopes)
+				scopeIndexes[scope] = scopeIndex
+				scopes = append(scopes, scope)
+			}
 		}
+		// Preserve pre-query scope/series/label snapshots, not mutable task fields.
+		candidates = append(candidates, candidate{task: task, key: monthlySeriesGuardKey{scope: scopeIndex, series: series.Key}, seriesLabel: series.Label})
 	}
 
 	// This index lives only for this batch. Every task still rechecks records
@@ -357,10 +367,12 @@ func (s *ExchangeScheduler) filterTasksByMonthlySeriesGuard(slot string, tasks [
 				if record == nil || !exchangeReceiptLocksMonthlySeries(record.Status, record.Outcome, record.Message) {
 					continue
 				}
-				series := exchangeMonthlySeriesForGuardRow(record)
-				key := monthlySeriesGuardKey{
-					scope: repository.ExchangeRecordScope{UserID: record.UserID, RuleID: record.ExchangeAccountID}, series: series.Key,
+				scopeIndex, exists := scopeIndexes[repository.ExchangeRecordScope{UserID: record.UserID, RuleID: record.ExchangeAccountID}]
+				if !exists {
+					continue
 				}
+				series := exchangeMonthlySeriesForGuardRow(record)
+				key := monthlySeriesGuardKey{scope: scopeIndex, series: series.Key}
 				if locked[key] == nil {
 					locked[key] = record // newest matching receipt, as in the per-task guard
 				}
@@ -369,21 +381,25 @@ func (s *ExchangeScheduler) filterTasksByMonthlySeriesGuard(slot string, tasks [
 	}
 
 	filtered := make([]*models.ExchangeTask, 0, len(candidates))
-	// Empty/nonblocking history usually schedules at least one series per
-	// scope. Use unique scopes as a conservative local capacity hint, not the
-	// potentially duplicate-heavy task count; blocked batches keep lazy growth.
-	scheduledCapacity := 0
+	var localScheduled [exchangeScheduledSeriesLocalScopes]exchangeScheduledSeriesScope
+	scheduledSeries := exchangeScheduledSeriesTable{overflow: make(map[monthlySeriesGuardKey]string)}
+	// Without blocking receipts every queried scope schedules at least one
+	// series. Reserve two inline entries per scope, not per duplicate task.
+	// Mixed/blocked history retains lazy map growth instead of a scope array.
 	if len(locked) == 0 {
-		scheduledCapacity = len(scopes)
+		if len(scopes) <= len(localScheduled) {
+			scheduledSeries.scopes = localScheduled[:len(scopes)]
+		} else {
+			scheduledSeries.scopes = make([]exchangeScheduledSeriesScope, len(scopes))
+		}
 	}
-	scheduledSeries := make(map[monthlySeriesGuardKey]string, scheduledCapacity)
 	for _, item := range candidates {
 		task := item.task
 		if item.key.series == "" {
 			filtered = append(filtered, task)
 			continue
 		}
-		if scheduledPrize, exists := scheduledSeries[item.key]; exists {
+		if scheduledPrize, exists := scheduledSeries.lookup(item.key); exists {
 			reason := fmt.Sprintf("%s 同一账号同系列已安排任务「%s」，跳过「%s」，避免同月重复兑换",
 				slot, scheduledPrize, task.PrizeName)
 			s.annotateMonthlySeriesSkip(task, reason)
@@ -394,7 +410,7 @@ func (s *ExchangeScheduler) filterTasksByMonthlySeriesGuard(slot string, tasks [
 			s.annotateMonthlySeriesSkip(task, monthlyGuardRowBlockReason(task, series, record, end))
 			continue
 		}
-		scheduledSeries[item.key] = task.PrizeName
+		scheduledSeries.remember(item.key, task.PrizeName)
 		filtered = append(filtered, task)
 	}
 	return filtered
