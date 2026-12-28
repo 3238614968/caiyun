@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -19,6 +20,7 @@ type TaskDefinition struct {
 	RunInBatch     bool
 	Aliases        []string
 	execute        taskExecutor
+	executeContext func(*TaskRunner, context.Context) *TaskResult
 }
 
 type TaskCatalog struct {
@@ -317,6 +319,18 @@ func NewTaskCatalog() *TaskCatalog {
 			},
 		},
 		{
+			Code:           "annual26",
+			Name:           "年度报告与趣玩AI限时任务",
+			Description:    "管理员统一控制所有账号；执行视频、MClaw、工位识别、扫描与真实备份，复查完成位并抽奖，盘点AI豆与清零提示",
+			SortOrder:      160,
+			DefaultEnabled: true,
+			RunInBatch:     true,
+			execute: func(r *TaskRunner) *TaskResult {
+				return r.runAnnual26Task()
+			},
+			executeContext: func(r *TaskRunner, ctx context.Context) *TaskResult { return r.runAnnual26TaskContext(ctx) },
+		},
+		{
 			Code:           "poster_activity",
 			Name:           "校园海报活动",
 			Description:    "完成AI相机体验任务并抽取校园海报活动奖励（活动 2026-10-31 到期，Run 内有到期守卫）",
@@ -331,7 +345,7 @@ func NewTaskCatalog() *TaskCatalog {
 		{
 			Code:           "mutual_assist",
 			Name:           "多账号活动互助",
-			Description:    "使用同一用户下另一活跃账号助力许愿、算力大作战、趣玩AI和欢乐透邀请活动",
+			Description:    "使用同一用户下另一活跃账号助力许愿、算力、趣玩AI、欢乐透及新版年度/限时活动邀请，并复查完成状态",
 			SortOrder:      159,
 			DefaultEnabled: true,
 			RunInBatch:     true,
@@ -339,6 +353,7 @@ func NewTaskCatalog() *TaskCatalog {
 			execute: func(r *TaskRunner) *TaskResult {
 				return r.runMutualAssistTask()
 			},
+			executeContext: func(r *TaskRunner, ctx context.Context) *TaskResult { return r.runMutualAssistTaskContext(ctx) },
 		},
 		{
 			Code:           "hidden_rewards",
@@ -717,15 +732,30 @@ func (c *TaskCatalog) ConfigModels() []models.TaskConfig {
 }
 
 func (c *TaskCatalog) Execute(r *TaskRunner, code string) (*TaskResult, error) {
+	return c.ExecuteContext(context.Background(), r, code)
+}
+
+func (c *TaskCatalog) ExecuteContext(ctx context.Context, r *TaskRunner, code string) (*TaskResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	def, ok := c.Get(code)
 	if !ok {
 		return nil, fmt.Errorf("task not found: %s", code)
 	}
-	if def.execute == nil {
+	if def.execute == nil && def.executeContext == nil {
 		return nil, fmt.Errorf("task executor not configured: %s", def.Code)
 	}
 
-	result := def.execute(r)
+	var result *TaskResult
+	if def.executeContext != nil {
+		result = def.executeContext(r, ctx)
+	} else {
+		result = def.execute(r)
+	}
 	if result == nil {
 		return nil, fmt.Errorf("task result is nil: %s", def.Code)
 	}

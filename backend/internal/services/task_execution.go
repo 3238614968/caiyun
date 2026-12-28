@@ -89,8 +89,8 @@ func (r *TaskRunner) RunSelected(taskCodes []string) []TaskResult {
 	return r.RunSelectedContext(context.Background(), taskCodes)
 }
 
-// RunSelectedContext 按指定任务编码执行任务，并在每个任务边界响应 ctx 取消。
-// 单个上游 HTTP 调用仍由 HTTP 客户端自身超时兜底；ctx 到期后不会继续启动后续任务。
+// RunSelectedContext 在任务边界响应取消，并将 ctx 交给支持上下文的活动执行器。
+// 遗留执行器仍由自身 HTTP 超时兜底；ctx 到期后不会继续启动后续任务。
 func (r *TaskRunner) RunSelectedContext(ctx context.Context, taskCodes []string) []TaskResult {
 	if ctx == nil {
 		ctx = context.Background()
@@ -128,7 +128,7 @@ func (r *TaskRunner) RunSelectedContext(ctx context.Context, taskCodes []string)
 		}
 
 		snapshot := r.logger.Snapshot()
-		result, err := defaultTaskCatalog.Execute(r, normalizedCode)
+		result, err := defaultTaskCatalog.ExecuteContext(ctx, r, normalizedCode)
 		if err != nil {
 			if result == nil {
 				result = &TaskResult{TaskType: normalizedCode, Status: "failed", Message: err.Error()}

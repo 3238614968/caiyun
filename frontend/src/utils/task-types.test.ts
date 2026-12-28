@@ -54,6 +54,13 @@ describe('taskTypeOptions', () => {
       expect(taskTypeOptions.filter(option => option.value === value)).toEqual([{ value, label }])
     }
   })
+  it('keeps the new annual task distinct from the expired poster activity', () => {
+    expect(getTaskTypeName('annual26')).toBe('年度报告与趣玩AI限时任务')
+    expect(taskTypeOptions.filter(option => option.value === 'annual26')).toEqual([
+      { value: 'annual26', label: '年度报告与趣玩AI限时任务' }
+    ])
+    expect(getTaskTypeName('poster_activity')).toBe('校园海报活动')
+  })
   it('includes the October task additions', () => {
     for (const code of ['annual_bill', 'luckybag', 'redcavalry', 'fun_ai_timed_lottery', 'tasklist_gp', 'redeem_code']) {
       expect(getTaskTypeName(code)).not.toBe(code)

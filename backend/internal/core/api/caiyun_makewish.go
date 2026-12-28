@@ -1,11 +1,15 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
+
+	corehttp "caiyun/internal/core/http"
 )
 
 // 全网许愿赢好礼（National_MakeWish）：选奖品许愿获得首张抽奖码，
@@ -21,14 +25,15 @@ type MakeWishPrize struct {
 
 // MakeWishTask 许愿活动任务。
 type MakeWishTask struct {
-	TaskID          int    `json:"taskId"`
-	TaskCode        string `json:"taskCode"`
-	TaskName        string `json:"taskName"`
-	TaskState       string `json:"taskState"`
-	GroupID         string `json:"groupId"`
-	TaskDescription string `json:"taskDescription"`
-	AutoAdvance     bool   `json:"autoAdvanceable"`
-	ClickAdvance    bool   `json:"clickAdvance"`
+	TaskID           int    `json:"taskId"`
+	TaskCode         string `json:"taskCode"`
+	TaskName         string `json:"taskName"`
+	TaskState        string `json:"taskState"`
+	GroupID          string `json:"groupId"`
+	TaskDescription  string `json:"taskDescription"`
+	AutoAdvance      bool   `json:"autoAdvanceable"`
+	ClickAdvance     bool   `json:"clickAdvance"`
+	ViewAvailability string `json:"viewAvailability"`
 }
 
 // MakeWishRaffleCode 已获得抽奖码。
@@ -57,7 +62,46 @@ type MakeWishHomeResult struct {
 	} `json:"raffleCodes"`
 }
 
+// Keep the exchange protocol unchanged; task registration follows the B3 client.
 const makewishVersion = "13.2.5"
+const makewishTaskVersion = "13.4.3"
+
+// makewishTaskResponse deliberately excludes response bodies, business messages
+// and transport URLs from errors. They may contain account credentials.
+func (api *CaiyunAPI) makewishTaskResponse(operation, method, endpoint string, payload interface{}) (*activityResponse, error) {
+	headers := api.buildActivityHeaders(MakeWishMarketName, "", map[string]string{
+		"Content-Type": "application/json",
+		"appVersion":   makewishTaskVersion + ".0",
+		"User-Agent":   strings.ReplaceAll(MarketUserAgent, MarketClientVersion, makewishTaskVersion),
+	})
+	options := []corehttp.RequestOption{corehttp.WithoutRedirects()}
+	if method != "GET" {
+		options = append(options, corehttp.WithoutRetries())
+	}
+	body, err := api.marketRawRequestContext(context.Background(), method, endpoint, payload, headers, options...)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil, fmt.Errorf("%s: %w", operation, context.Canceled)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("%s: %w", operation, context.DeadlineExceeded)
+		}
+		return nil, fmt.Errorf("%s请求或响应未确认", operation)
+	}
+	envelope, err := decodeActivityBody(operation, body)
+	if err != nil {
+		var businessErr *ActivityBusinessError
+		if errors.As(err, &businessErr) {
+			// A business code is useful for terminal-state handling; its free-form
+			// message is not safe to log. Accept numeric codes only.
+			if _, codeErr := strconv.ParseUint(businessErr.Code, 10, 64); codeErr == nil {
+				return nil, &ActivityBusinessError{Operation: operation, Code: businessErr.Code}
+			}
+		}
+		return nil, fmt.Errorf("%s响应解析失败", operation)
+	}
+	return envelope, nil
+}
 
 // MakeWishCloudExchangeEligibility reports whether the optional 300 AI-bean
 // exchange is currently available to this account.
@@ -98,18 +142,14 @@ func makewishQuery() string {
 
 // MakeWishHome 查询许愿状态与抽奖码。
 func (api *CaiyunAPI) MakeWishHome() (*MakeWishHomeResult, error) {
-	body, err := api.activityGetBody(MakeWishMarketName, MobileMarketURL+"/makewish/page/home")
-	if err != nil {
-		return nil, err
-	}
-	envelope, err := decodeActivityBody("查询许愿活动首页", body)
+	envelope, err := api.makewishTaskResponse("查询许愿活动首页", "GET", MobileMarketURL+"/makewish/page/home", nil)
 	if err != nil {
 		return nil, err
 	}
 	var result MakeWishHomeResult
 	if len(envelope.Result) > 0 {
 		if err := json.Unmarshal(envelope.Result, &result); err != nil {
-			return nil, fmt.Errorf("解析许愿活动首页失败: %w", err)
+			return nil, fmt.Errorf("解析许愿活动首页失败")
 		}
 	}
 	return &result, nil
@@ -117,18 +157,14 @@ func (api *CaiyunAPI) MakeWishHome() (*MakeWishHomeResult, error) {
 
 // MakeWishPrizeList 获取可选奖品列表。
 func (api *CaiyunAPI) MakeWishPrizeList() ([]MakeWishPrize, error) {
-	body, err := api.activityGetBody(MakeWishMarketName, MobileMarketURL+"/makewish/prize/list")
-	if err != nil {
-		return nil, err
-	}
-	envelope, err := decodeActivityBody("获取许愿奖品列表", body)
+	envelope, err := api.makewishTaskResponse("获取许愿奖品列表", "GET", MobileMarketURL+"/makewish/prize/list", nil)
 	if err != nil {
 		return nil, err
 	}
 	var prizes []MakeWishPrize
 	if len(envelope.Result) > 0 {
 		if err := json.Unmarshal(envelope.Result, &prizes); err != nil {
-			return nil, fmt.Errorf("解析许愿奖品列表失败: %w", err)
+			return nil, fmt.Errorf("解析许愿奖品列表失败")
 		}
 	}
 	return prizes, nil
@@ -136,23 +172,15 @@ func (api *CaiyunAPI) MakeWishPrizeList() ([]MakeWishPrize, error) {
 
 // MakeWish 许愿指定奖品（首次许愿即产生抽奖码）。
 func (api *CaiyunAPI) MakeWish(makeWishPrizeID int) error {
-	body, err := api.activityPostBody(MakeWishMarketName, MobileMarketURL+"/makewish/wish", map[string]interface{}{
+	_, err := api.makewishTaskResponse("许愿", "POST", MobileMarketURL+"/makewish/wish", map[string]interface{}{
 		"makewishPrizeId": makeWishPrizeID,
 	})
-	if err != nil {
-		return err
-	}
-	_, err = decodeActivityBody("许愿", body)
 	return err
 }
 
 // MakeWishTaskList 获取许愿任务列表。
 func (api *CaiyunAPI) MakeWishTaskList() ([]MakeWishTask, bool, error) {
-	body, err := api.activityGetBody(MakeWishMarketName, MobileMarketURL+"/makewish/task/list"+makewishQuery())
-	if err != nil {
-		return nil, false, err
-	}
-	envelope, err := decodeActivityBody("获取许愿任务列表", body)
+	envelope, err := api.makewishTaskResponse("获取许愿任务列表", "GET", MobileMarketURL+"/makewish/task/list?platform=android&appVersion="+makewishTaskVersion+"&channel=app", nil)
 	if err != nil {
 		return nil, false, err
 	}
@@ -162,7 +190,7 @@ func (api *CaiyunAPI) MakeWishTaskList() ([]MakeWishTask, bool, error) {
 	}
 	if len(envelope.Result) > 0 {
 		if err := json.Unmarshal(envelope.Result, &result); err != nil {
-			return nil, false, fmt.Errorf("解析许愿任务列表失败: %w", err)
+			return nil, false, fmt.Errorf("解析许愿任务列表失败")
 		}
 	}
 	return result.Tasks, result.NeedAutoAdvance, nil
@@ -173,33 +201,25 @@ func (api *CaiyunAPI) MakeWishPageClick(taskID int) error {
 	if taskID <= 0 {
 		return fmt.Errorf("许愿任务 ID 必须大于 0")
 	}
-	body, err := api.activityPostBody(MakeWishMarketName, MobileMarketURL+"/makewish/task/page/click", map[string]interface{}{
+	_, err := api.makewishTaskResponse("登记许愿任务步骤", "POST", MobileMarketURL+"/makewish/task/page/click", map[string]interface{}{
 		"platform":   "android",
-		"appVersion": makewishVersion,
+		"appVersion": makewishTaskVersion,
 		"channel":    "app",
 		"taskId":     taskID,
 	})
-	if err != nil {
-		return err
-	}
-	_, err = decodeActivityBody("登记许愿任务步骤", body)
 	return err
 }
 
 func (api *CaiyunAPI) MakeWishGenerateShareCode() (string, error) {
-	body, err := api.activityPostBody(MakeWishMarketName, MobileMarketURL+"/makewish/share/generate", nil)
-	if err != nil {
-		return "", err
-	}
-	envelope, err := decodeActivityBody("生成许愿活动分享码", body)
+	envelope, err := api.makewishTaskResponse("生成许愿活动分享码", "POST", MobileMarketURL+"/makewish/share/generate", nil)
 	if err != nil {
 		return "", err
 	}
 	var result struct {
 		ShareCode string `json:"shareCode"`
 	}
-	if err := json.Unmarshal(envelope.Result, &result); err != nil || result.ShareCode == "" {
-		return "", fmt.Errorf("许愿分享码缺失: %v", err)
+	if err := json.Unmarshal(envelope.Result, &result); err != nil || strings.TrimSpace(result.ShareCode) == "" {
+		return "", fmt.Errorf("许愿分享码缺失或响应无效")
 	}
 	return result.ShareCode, nil
 }
@@ -208,17 +228,13 @@ func (api *CaiyunAPI) MakeWishCanAssist(shareCode string) (bool, error) {
 	if strings.TrimSpace(shareCode) == "" {
 		return false, fmt.Errorf("许愿分享码为空")
 	}
-	body, err := api.activityGetBody(MakeWishMarketName, MobileMarketURL+"/makewish/share/page?shareCode="+url.QueryEscape(shareCode))
-	if err != nil {
-		return false, err
-	}
-	envelope, err := decodeActivityBody("查询许愿助力资格", body)
+	envelope, err := api.makewishTaskResponse("查询许愿助力资格", "GET", MobileMarketURL+"/makewish/share/page?shareCode="+url.QueryEscape(shareCode), nil)
 	if err != nil {
 		return false, err
 	}
 	var result map[string]interface{}
 	if err := json.Unmarshal(envelope.Result, &result); err != nil {
-		return false, err
+		return false, fmt.Errorf("解析许愿助力资格失败")
 	}
 	return boolFromAny(result["canAssist"]), nil
 }
@@ -227,11 +243,7 @@ func (api *CaiyunAPI) MakeWishAssist(shareCode string) error {
 	if strings.TrimSpace(shareCode) == "" {
 		return fmt.Errorf("许愿分享码为空")
 	}
-	body, err := api.activityPostBody(MakeWishMarketName, MobileMarketURL+"/makewish/share/access", map[string]string{"shareCode": shareCode})
-	if err != nil {
-		return err
-	}
-	envelope, err := decodeActivityBody("许愿活动助力", body)
+	envelope, err := api.makewishTaskResponse("许愿活动助力", "POST", MobileMarketURL+"/makewish/share/access", map[string]string{"shareCode": shareCode})
 	if err != nil {
 		return err
 	}
@@ -240,11 +252,11 @@ func (api *CaiyunAPI) MakeWishAssist(shareCode string) error {
 	}
 	if len(envelope.Result) > 0 {
 		if err := json.Unmarshal(envelope.Result, &result); err != nil {
-			return err
+			return fmt.Errorf("解析许愿助力状态失败")
 		}
 	}
 	if result.AssistStatus != "" && !strings.EqualFold(result.AssistStatus, "SUCCESS") {
-		return fmt.Errorf("许愿助力状态: %s", result.AssistStatus)
+		return fmt.Errorf("许愿助力未返回成功状态")
 	}
 	return nil
 }
@@ -254,17 +266,24 @@ func (api *CaiyunAPI) MakeWishAssist(shareCode string) error {
 func (api *CaiyunAPI) MakeWishAutoAdvance(advancedTaskIDs []int) ([]MakeWishTask, error) {
 	payload := map[string]interface{}{
 		"platform":   "android",
-		"appVersion": makewishVersion,
+		"appVersion": makewishTaskVersion,
 		"channel":    "app",
 	}
 	if len(advancedTaskIDs) > 0 {
-		payload["advancedTasks"] = advancedTaskIDs
+		ids := make([]int, 0, len(advancedTaskIDs))
+		seen := make(map[int]bool)
+		for _, id := range advancedTaskIDs {
+			if id <= 0 {
+				return nil, fmt.Errorf("许愿任务 ID 必须大于 0")
+			}
+			if !seen[id] {
+				ids = append(ids, id)
+				seen[id] = true
+			}
+		}
+		payload["advancedTasks"] = ids
 	}
-	body, err := api.activityPostBody(MakeWishMarketName, MobileMarketURL+"/makewish/task/auto-advance", payload)
-	if err != nil {
-		return nil, err
-	}
-	envelope, err := decodeActivityBody("推进许愿任务", body)
+	envelope, err := api.makewishTaskResponse("推进许愿任务", "POST", MobileMarketURL+"/makewish/task/auto-advance", payload)
 	if err != nil {
 		return nil, err
 	}
@@ -273,7 +292,7 @@ func (api *CaiyunAPI) MakeWishAutoAdvance(advancedTaskIDs []int) ([]MakeWishTask
 	}
 	if len(envelope.Result) > 0 {
 		if err := json.Unmarshal(envelope.Result, &result); err != nil {
-			return nil, fmt.Errorf("解析许愿任务推进结果失败: %w", err)
+			return nil, fmt.Errorf("解析许愿任务推进结果失败")
 		}
 	}
 	return result.AdvancedTasks, nil

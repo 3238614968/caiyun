@@ -65,7 +65,7 @@ func TestCompletionResponsesUseActualUpstreamEnvelopes(t *testing.T) {
 	if err != nil || RedInviteRiskPassed(risk) {
 		t.Fatalf("risk passed=%v err=%v", RedInviteRiskPassed(risk), err)
 	}
-	status, err := a.AlbumAutoBackupStatus()
+	status, err := a.AlbumAutoBackupStatus("13800000001")
 	if err != nil || fmt.Sprint(status.Code) != "0" {
 		t.Fatalf("platform status=%+v err=%v", status, err)
 	}

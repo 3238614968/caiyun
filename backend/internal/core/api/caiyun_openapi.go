@@ -27,9 +27,21 @@ const caixunOpenAPIBase = "https://middle.yun.139.com/openapi"
 // caixunClientKeyRelease 对应 APK 的 CaixunConstant.CLIENT_KEY_RELEASE（AES-128）。
 const caixunClientKeyRelease = "nKdf317moJiFTrNq"
 
-// AlbumAutoBackupStatus 查询服务端记录的相册备份状态。
-func (api *CaiyunAPI) AlbumAutoBackupStatus() (*CaiyunResponse, error) {
-	return api.caixunOpenAPIRequest("POST", "/albumAutoBackup/getStatus", map[string]interface{}{})
+// AlbumAutoBackupStatus 查询指定账号在营销号码库中的相册备份记录。
+// App 用该记录判断新装/升级后的恢复条件；它不是设备实时开关或活动完成位。
+func (api *CaiyunAPI) AlbumAutoBackupStatus(phone string) (*CaiyunResponse, error) {
+	phone = strings.TrimSpace(phone)
+	if phone == "" {
+		return nil, fmt.Errorf("查询相册备份营销记录需要手机号")
+	}
+	encoded, err := EncryptPhoneWithIV(caixunClientKeyRelease, phone)
+	if err != nil {
+		return nil, err
+	}
+	return api.caixunOpenAPIRequest("POST", "/albumAutoBackup/getStatus", map[string]interface{}{
+		"encodeType": "2",
+		"encodeData": encoded,
+	})
 }
 
 // ReportAlbumAutoBackupStatus 上报本机相册自动备份开关的真实状态。

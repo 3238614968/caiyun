@@ -60,7 +60,8 @@
 | --- | --- |
 | 日常任务 | 每日签到、微信签到/抽奖、备份及云朵翻倍、任务中心巡检、消息奖励和云朵统计 |
 | AI 与活动任务 | 算力大作战、许愿活动、趣玩 AI、校园海报、AI 图像/扫描/写真及限时任务 |
-| 多账号协作 | `mail_mutual`：139 邮箱账号互发；`mutual_assist`：许愿、算力和趣玩 AI 活动互助 |
+| 新版年度活动 | `annual26`：年度报告、新版趣玩 AI 限时活动；接入视频创作、MClaw、工位识别、扫描、真实照片备份、抽奖与AI豆/清零盘点；默认所有账号执行，由管理员统一控制 |
+| 多账号协作 | `mail_mutual`：139 邮箱账号互发；`mutual_assist`：许愿、算力、趣玩 AI 及新版年度/限时活动互助 |
 | 奖励与权益 | `prize_center`、`hidden_rewards`、`upgrade_gift`、`student_perks`、`mcloud_day` |
 | 扩展活动 | `fun_ai_mail`、`family_circle`、`meitu_backup`、`red_invite`、`unloading_1t`、`rafflecode`、`ai_store` |
 | 新增与恢复活动 | `lantern`：猜灯谜得红包；`liveflower`：直播首次赠花；`cloudphone`：云手机红包派对；`shake`：新版全网抽抽乐 |
@@ -161,7 +162,7 @@ CAIYUN_EXCHANGE_SLIDE_SOLVER=builtin
 | 任务 | 默认状态 | 说明与边界 |
 | --- | --- | --- |
 | `invitefriends`（邀请好友看电影） | 默认启用并加入批次 | 按月最多 20 次分享上报，通过 `fxnrplus5` 奖励流水复查确认；待领云朵由领取任务统一处理 |
-| `mutual_assist`（多账号活动互助） | 默认启用并加入批次 | 仅在**同一网站用户名下的其他活跃账号**之间轮换助力（至少 2 个账号），覆盖许愿 `1007`、算力大作战 `7`、趣玩 AI `taskSign=1` 及欢乐透 `shareInvite`，最终以服务端状态和助力方资格为准 |
+| `mutual_assist`（多账号活动互助） | 默认启用并加入批次 | 仅在**同一网站用户名下的其他活跃账号**之间轮换助力（至少 2 个账号），覆盖许愿 `SHARE_ACTIVITY`（使用运行时任务 ID）、算力大作战 `7`、趣玩 AI `taskSign=1`、欢乐透 `shareInvite` 及新版年度/趣玩 AI 限时活动邀请，最终以服务端状态和助力方资格为准 |
 | `red_invite`（红包邀请 `National_Invitingtask`） | 默认关闭、不加入批次 | 已接入额度查询、风控检查、生成邀请码和接受邀请接口，需管理员按需启用。作为被邀请方时必须按手机号配置 `CAIYUN_REDINVITE_CODE_<手机号>`（不回退全局环境变量）。若活动侧 `risk` 未放行或返回 `3008`/`3009`/`3010`（异常行为、30 天内登录过 App、风控闸门等），任务不会绕过风控，而是如实记录原因并标记为 `pending` |
 
 上述任务流程由单元测试与模拟 HTTP 响应验证；受上游风控、活动开放状态与账号资格约束，不保证线上一定能完成红包邀请或获得奖励。

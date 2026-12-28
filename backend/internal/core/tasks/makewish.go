@@ -1,6 +1,7 @@
 package tasks
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -36,13 +37,15 @@ func (t *MakeWishTask) SetAccountContext(phone, authToken string) *MakeWishTask 
 
 // makewishManualTasks 需要真实好友或人工体验入口的进阶任务。
 var makewishManualTasks = map[string]string{
-	"CLOUD_EXCHANGE": "AI豆兑换抽奖码",
+	"CLOUD_EXCHANGE": "AI豆兑换抽奖码（由独立兑换任务处理）",
+	"SHARE_ACTIVITY": "好友助力（由 mutual_assist 处理）",
 }
 
 const (
-	// 许愿步骤登记的两种正常终止态：任务已完成 / 该步骤不支持页面上报。
-	makewishStepCompleted   = "96541032"
-	makewishStepUnsupported = "96541037"
+	// 可软处理的登记业务码；不代表新获奖励，最终仍须复查任务完成位。
+	makewishStepCompleted        = "96541032"
+	makewishStepUnsupported      = "96541037"
+	makewishMaxTaskRegistrations = 64
 )
 
 // makewishStepRegistrationOutcome 判定步骤登记业务码：ignore 表示可忽略，
@@ -58,149 +61,201 @@ func makewishStepRegistrationOutcome(err error) (ignore, completed bool) {
 	}
 }
 
-func (t *MakeWishTask) Run() error {
+func (t *MakeWishTask) Run() (runErr error) {
 	t.pending = false
+	t.lastMessage = ""
+	defer func() {
+		if makewishCanceled(runErr) {
+			t.pending = true
+			t.lastMessage = "许愿任务已取消，服务端完成状态待确认"
+		}
+	}()
 	var issues []error
 	attempted := make(map[int]bool)
+	autoChecked := make(map[int]bool)
 	t.logger.Start("------【许愿赢好礼】------")
 	t.api.PrepareActivitySession(api.MakeWishMarketName)
 
 	home, err := t.api.MakeWishHome()
 	if err != nil {
-		t.logger.Error("获取许愿活动首页失败", err)
-		return err
+		return makewishSafeError("获取许愿首页", err)
 	}
 	if !home.Config.CanEarnCodes {
 		t.lastMessage = fmt.Sprintf("本期攒码时间已结束或未开放，已有抽奖码%d张", home.RaffleCodes.TotalCount)
 		return nil
 	}
-
-	// 1. 未许愿时先选奖品许愿（首次许愿即得一张抽奖码）。
-	if home.Wish == nil && home.Config.CanEarnCodes {
+	if home.Wish == nil {
 		if err := t.performWish(); err != nil {
-			t.logger.Error("许愿失败", err)
-			issues = append(issues, err)
+			issues = append(issues, makewishSafeError("许愿", err))
+			if makewishCanceled(err) {
+				return errors.Join(issues...)
+			}
 		}
 		home, err = t.api.MakeWishHome()
 		if err != nil {
-			return err
+			return errors.Join(append(issues, makewishSafeError("复查许愿首页", err))...)
 		}
 	}
 
-	// 2. 推进基础任务（开启通知/成功备份，服务端按真实行为判定）。
-	basicAdvanced, err := t.api.MakeWishAutoAdvance(nil)
+	tasks, needAutoAdvance, err := t.api.MakeWishTaskList()
 	if err != nil {
-		t.logger.Debug(fmt.Sprintf("推进许愿基础任务失败: %v", err))
-		issues = append(issues, err)
+		return errors.Join(append(issues, makewishSafeError("获取许愿任务列表", err))...)
 	}
-	for _, advanced := range basicAdvanced {
-		t.logger.Debug(fmt.Sprintf("许愿基础任务推进接口返回: %s（以任务列表状态为准）", advanced.TaskName))
+	// Only the server may unlock disabled tasks. Refresh once after its requested
+	// basic check; never replay the same check just because it stayed pending.
+	if needAutoAdvance {
+		for _, task := range tasks {
+			if task.TaskID > 0 && task.AutoAdvance && !strings.EqualFold(task.TaskState, "FINISH") {
+				autoChecked[task.TaskID] = true
+				attempted[task.TaskID] = true
+			}
+		}
+		if _, err := t.api.MakeWishAutoAdvance(nil); err != nil {
+			if ignore, _ := makewishStepRegistrationOutcome(err); !ignore {
+				issues = append(issues, makewishSafeError("推进许愿基础任务", err))
+			}
+			if makewishCanceled(err) || activityBusinessCode(err) == "" {
+				t.pending = true
+				t.lastMessage = "基础任务检查结果未确认，本次停止推进，未自动重提"
+				return errors.Join(issues...)
+			}
+		}
+		tasks, _, err = t.api.MakeWishTaskList()
+		if err != nil {
+			t.pending = true
+			return errors.Join(append(issues, makewishSafeError("复查许愿解锁状态", err))...)
+		}
 	}
 
-	// 3. 与 AI 灵犀对话完成 AI_LINGXI 后，按任务编号推进。
-	tasks, _, err := t.api.MakeWishTaskList()
-	if err != nil {
-		return fmt.Errorf("获取许愿任务列表失败: %w", err)
-	}
 	var advanceIDs []int
-	manualNames := make([]string, 0, 3)
+	manualReasons := make(map[int]string)
+	seen := make(map[int]bool)
+	// Action results belong to this account/run, including failures. A repeated
+	// row or a second registration route must not replay an ambiguous mutation.
+	actionResults := make(map[string]error)
+	registrations := 0
 	for _, task := range tasks {
-		if strings.EqualFold(task.TaskState, "FINISH") {
+		if task.TaskID <= 0 || seen[task.TaskID] {
 			continue
 		}
-		performedAction := false
-		switch task.TaskCode {
-		case "MOMENTS_9PIC":
-			if _, err := t.api.CompleteNineGridTask(); err != nil {
-				issues = append(issues, fmt.Errorf("许愿九宫格: %w", err))
-				continue
-			}
-			advanceIDs = append(advanceIDs, task.TaskID)
-			performedAction = true
-		case "AI_CAMERA":
-			if err := t.api.CompleteAICameraTask(); err != nil {
-				issues = append(issues, fmt.Errorf("许愿 AI 相机: %w", err))
-				t.logger.Debug(fmt.Sprintf("拍照问 AI 任务失败: %v", err))
-				continue
-			}
-			performedAction = true
-		case "AI_LINGXI":
-			if err := t.api.CompleteLingxiChat(); err != nil {
-				issues = append(issues, fmt.Errorf("许愿 AI 对话: %w", err))
-				t.logger.Debug(fmt.Sprintf("灵犀对话失败: %v", err))
-				continue
-			}
-			advanceIDs = append(advanceIDs, task.TaskID)
-			performedAction = true
-		case "BACKUP_FILE":
-			// 需要一次真实备份快照，服务端才会判定完成。
-			if err := t.performAlbumBackup(); err != nil {
-				issues = append(issues, fmt.Errorf("许愿备份: %w", err))
-				t.logger.Debug(fmt.Sprintf("触发相册备份失败: %v", err))
-				continue
-			}
-			advanceIDs = append(advanceIDs, task.TaskID)
-			performedAction = true
-		case "UPLOAD_20":
-			// 本月累计上传满 20 个文件；一次性补齐差额后由服务端计数。
-			if err := t.ensureMonthlyUploads(task.TaskDescription); err != nil {
-				issues = append(issues, fmt.Errorf("许愿累计上传: %w", err))
-				t.logger.Debug(fmt.Sprintf("补齐上传数量失败: %v", err))
-				continue
-			}
-			advanceIDs = append(advanceIDs, task.TaskID)
-			performedAction = true
-		case "ENABLE_NOTIFICATION":
-			// 通知开关属于设备侧设置，只能尝试推进，通常需账号此前已开启。
-			advanceIDs = append(advanceIDs, task.TaskID)
+		seen[task.TaskID] = true
+		if strings.EqualFold(task.TaskState, "FINISH") {
+			delete(attempted, task.TaskID)
+			continue
+		}
+		// The separately configured exchange stays outside this task's result.
+		// Other unconfirmed rows, including manual and unknown tasks, stay pending.
+		if task.TaskCode != "CLOUD_EXCHANGE" {
 			attempted[task.TaskID] = true
+		}
+		if reason, manual := makewishManualTasks[task.TaskCode]; manual {
+			manualReasons[task.TaskID] = reason
+			continue
+		}
+		actionKey, action := t.makewishAction(task)
+		click, auto := task.ClickAdvance, task.AutoAdvance
+		switch task.TaskCode {
+		case "DAILY_CHECKIN", "ENABLE_NOTIFICATION", "ENABLE_NOTIFICATION_V2":
+			// Read server-side evidence only; never report a fabricated device state.
+			click = false
+		case "CLOUD_SIGN_IN":
+			// This is a click-advance task, not a new cloud-centre sign-in action.
+			auto = false
 		default:
-			if reason, known := makewishManualTasks[task.TaskCode]; known {
-				manualNames = append(manualNames, reason)
-			} else if task.TaskID != 1007 {
-				manualNames = append(manualNames, fmt.Sprintf("%s(%s)", task.TaskName, task.TaskCode))
+			if action == nil {
+				manualReasons[task.TaskID] = task.TaskName + "(" + task.TaskCode + ")"
+				continue
 			}
 		}
-		if performedAction {
-			attempted[task.TaskID] = true
+		attempted[task.TaskID] = true
+		t.pending = true
+		// Registration flags select reporting routes, not permission to perform a
+		// known real action. Event-counted tasks may expose neither route.
+		if !strings.EqualFold(task.TaskState, "WAIT") ||
+			(task.ViewAvailability != "" && !strings.EqualFold(task.ViewAvailability, "AVAILABLE")) ||
+			(action == nil && !click && !auto) {
+			manualReasons[task.TaskID] = task.TaskCode + "（等待服务端开放）"
+			continue
+		}
+		if registrations >= makewishMaxTaskRegistrations {
+			manualReasons[task.TaskID] = task.TaskCode + "（本轮登记上限）"
+			continue
+		}
+		registrations++
+		if action != nil {
+			actionErr, tried := actionResults[actionKey]
+			if !tried {
+				actionErr = action()
+				actionResults[actionKey] = actionErr
+			}
+			if actionErr != nil {
+				issues = append(issues, makewishSafeError("许愿真实动作/"+task.TaskCode, actionErr))
+				if makewishCanceled(actionErr) {
+					return errors.Join(issues...)
+				}
+				continue
+			}
+		}
+		if click {
 			if err := t.api.MakeWishPageClick(task.TaskID); err != nil {
 				ignore, completed := makewishStepRegistrationOutcome(err)
-				if ignore {
-					if completed {
-						// 服务端已判定完成，登记本身就是多余操作。
-						t.logger.Debug(fmt.Sprintf("许愿任务已完成，跳过登记(%s): %v", task.TaskCode, err))
-					} else {
-						// 该步骤未开放页面上报，动作已执行即可，不再等待确认。
-						t.logger.Debug(fmt.Sprintf("许愿任务步骤不支持登记(%s): %v", task.TaskCode, err))
+				if !ignore {
+					issues = append(issues, makewishSafeError("登记许愿步骤", err))
+					if makewishCanceled(err) {
+						return errors.Join(issues...)
 					}
+					continue
+				}
+				// Neither unsupported nor already-completed means newly earned.
+				// Keep both in confirmation tracking until the list says FINISH.
+				if completed {
+					continue
+				}
+			}
+		}
+		if auto && (!autoChecked[task.TaskID] || action != nil) {
+			advanceIDs = append(advanceIDs, task.TaskID)
+		}
+	}
+	if len(advanceIDs) > 0 {
+		if _, err := t.api.MakeWishAutoAdvance(advanceIDs); err != nil {
+			if ignore, _ := makewishStepRegistrationOutcome(err); !ignore {
+				issues = append(issues, makewishSafeError("推进许愿任务", err))
+			}
+			if makewishCanceled(err) {
+				return errors.Join(issues...)
+			}
+		}
+	}
+
+	// Only refetched state confirms completion and the current code total. The
+	// registration response (including advancedTasks) is not a reward receipt.
+	latest, err := t.api.MakeWishHome()
+	if err != nil {
+		issues = append(issues, makewishSafeError("复查许愿首页", err))
+		if makewishCanceled(err) {
+			return errors.Join(issues...)
+		}
+	} else {
+		home = latest
+	}
+	if len(attempted) > 0 {
+		latestTasks, _, checkErr := t.api.MakeWishTaskList()
+		if checkErr != nil {
+			issues = append(issues, makewishSafeError("复查许愿任务完成位", checkErr))
+			if makewishCanceled(checkErr) {
+				return errors.Join(issues...)
+			}
+		} else {
+			for _, task := range latestTasks {
+				if strings.EqualFold(task.TaskState, "FINISH") {
 					delete(attempted, task.TaskID)
-				} else {
-					issues = append(issues, fmt.Errorf("许愿步骤登记/%d: %w", task.TaskID, err))
-					t.logger.Debug(fmt.Sprintf("许愿任务步骤登记失败(%s): %v", task.TaskCode, err))
+					delete(manualReasons, task.TaskID)
 				}
 			}
 		}
 	}
-	if len(advanceIDs) > 0 {
-		advanced, err := t.api.MakeWishAutoAdvance(advanceIDs)
-		if err != nil {
-			t.logger.Debug(fmt.Sprintf("推进许愿进阶任务失败: %v", err))
-			issues = append(issues, err)
-		}
-		for _, task := range advanced {
-			t.logger.Debug(fmt.Sprintf("许愿任务推进接口返回: %s（以任务列表状态为准）", task.TaskName))
-		}
-	}
-
-	// 4. 汇报抽奖码与愿望。
-	latest, err := t.api.MakeWishHome()
-	if err != nil {
-		t.logger.Debug(fmt.Sprintf("复查许愿首页失败: %v", err))
-		issues = append(issues, err)
-	} else {
-		home = latest
-	}
-
+	t.pending = len(tasks) == 0 || len(attempted) > 0
 	parts := make([]string, 0, 4)
 	if home.Wish != nil {
 		parts = append(parts, "当前愿望: "+home.Wish.PrizeName)
@@ -208,31 +263,76 @@ func (t *MakeWishTask) Run() error {
 		parts = append(parts, "本期未许愿")
 	}
 	parts = append(parts, fmt.Sprintf("抽奖码%d张", home.RaffleCodes.TotalCount))
+	var manualNames []string
+	for _, task := range tasks {
+		if reason := manualReasons[task.TaskID]; reason != "" {
+			manualNames = append(manualNames, reason)
+			delete(manualReasons, task.TaskID)
+		}
+	}
 	if len(manualNames) > 0 {
 		parts = append(parts, "需手动: "+strings.Join(manualNames, "、"))
 	}
-	if len(attempted) > 0 {
-		latestTasks, _, checkErr := t.api.MakeWishTaskList()
-		if checkErr != nil {
-			issues = append(issues, fmt.Errorf("复查许愿任务完成位: %w", checkErr))
-		} else {
-			for _, task := range latestTasks {
-				if strings.EqualFold(task.TaskState, "FINISH") {
-					delete(attempted, task.TaskID)
-				}
-			}
-		}
-		t.pending = len(attempted) > 0
-		if t.pending {
-			parts = append(parts, fmt.Sprintf("%d项动作已提交，服务端尚未确认完成", len(attempted)))
-		}
+	if len(tasks) == 0 {
+		parts = append(parts, "任务表为空，完成状态待确认")
+	} else if t.pending {
+		parts = append(parts, fmt.Sprintf("%d项任务服务端尚未确认完成", len(attempted)))
 	}
 	t.lastMessage = strings.Join(parts, "; ")
 	if err := errors.Join(issues...); err != nil {
 		return err
 	}
-	t.logger.Success("许愿赢好礼: " + t.lastMessage)
+	if t.pending {
+		t.logger.Info("许愿赢好礼: " + t.lastMessage)
+	} else {
+		t.logger.Success("许愿赢好礼: " + t.lastMessage)
+	}
 	return nil
+}
+
+func makewishCanceled(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+func makewishSafeError(operation string, err error) error {
+	if errors.Is(err, context.Canceled) {
+		return fmt.Errorf("%s: %w", operation, context.Canceled)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%s: %w", operation, context.DeadlineExceeded)
+	}
+	if code := activityBusinessCode(err); code != "" {
+		if _, parseErr := strconv.ParseUint(code, 10, 64); parseErr == nil {
+			return &api.ActivityBusinessError{Operation: operation, Code: code}
+		}
+	}
+	return fmt.Errorf("%s失败（请求或响应未确认）", operation)
+}
+
+func (t *MakeWishTask) makewishAction(task api.MakeWishTask) (string, func() error) {
+	switch task.TaskCode {
+	case "MOMENTS_9PIC":
+		return task.TaskCode, func() error { _, err := t.api.CompleteNineGridTask(); return err }
+	case "AI_CAMERA":
+		return task.TaskCode, t.api.CompleteAICameraTask
+	case "AI_LINGXI":
+		return task.TaskCode, t.api.CompleteLingxiChat
+	case "BACKUP_FILE", "BACKUP_FILE_V2":
+		return "BACKUP_FILE", t.performAlbumBackup
+	case "UPLOAD_20":
+		return task.TaskCode, func() error { return t.ensureMonthlyUploads(task.TaskDescription) }
+	case "PC_UPLOAD":
+		return task.TaskCode, func() error {
+			_, _, err := t.uploadTextFileWithChannel("makewish_pc_upload", "10200153")
+			return err
+		}
+	case "CREATE_NOTE":
+		return task.TaskCode, t.createTempNote
+	case "AI_ERASE", "AI_AVATAR", "AI_SNAPSHOT":
+		imageID := map[string]string{"AI_ERASE": "006", "AI_AVATAR": "007", "AI_SNAPSHOT": "034"}[task.TaskCode]
+		return task.TaskCode, func() error { return t.api.CompleteFunAIImageTask(imageID) }
+	}
+	return "", nil
 }
 
 func (t *MakeWishTask) performWish() error {

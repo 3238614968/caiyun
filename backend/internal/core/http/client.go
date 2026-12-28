@@ -287,6 +287,17 @@ func (c *Client) SetAuth(auth string) {
 	}
 }
 
+// GetBasicAuthorization returns this client's native credential for explicitly
+// scoped API requests. Callers must never log or persist the returned header.
+func (c *Client) GetBasicAuthorization() string {
+	if c.auth == "" {
+		return ""
+	}
+	return "Basic " + c.auth
+}
+
+func (c *Client) GetUserAgent() string { return c.userAgent }
+
 // SetJWTToken 设置 JWT Token
 func (c *Client) SetJWTToken(token string) {
 	c.jwtToken = token

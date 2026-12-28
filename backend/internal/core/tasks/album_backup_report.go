@@ -14,7 +14,7 @@ import (
 // 该端点的语义是**客户端上报本机真实开关值**（APK 的
 // `ImageBackupAutoOpenUtil.reportAutoBackupOpenOrClose`），因此：
 //
-//   - 默认只查询服务端记录的状态，不上报；
+//   - 默认只查询营销号码库记录，不上报，也不把记录当作设备实时状态；
 //   - 只有在显式配置 `CAIYUN_ALBUM_BACKUP_STATUS=0|1`（表示设备实际值）时才上报。
 //
 // 在未真正开启备份时提交 status=1 属于向活动方提交虚假状态，本实现不提供
@@ -38,18 +38,18 @@ func (t *AlbumBackupReportTask) SetAccountContext(phone, authToken string) *Albu
 // Message 返回最近一次执行的结果描述。
 func (t *AlbumBackupReportTask) Message() string { return strings.TrimSpace(t.lastMessage) }
 
-// Run 查询备份状态；配置了真实开关值时才上报。
+// Run 查询营销备份记录；配置了真实设备开关值时才上报。
 func (t *AlbumBackupReportTask) Run() error {
 	var issues []error
 	var parts []string
 
-	if resp, err := t.api.AlbumAutoBackupStatus(); err != nil {
-		issues = append(issues, fmt.Errorf("相册备份状态查询: %w", err))
+	if resp, err := t.api.AlbumAutoBackupStatus(t.phone); err != nil {
+		issues = append(issues, fmt.Errorf("相册备份营销记录查询: %w", err))
 	} else if responseCodeIs(resp, 0) {
-		parts = append(parts, "相册备份状态已获取")
+		parts = append(parts, "相册备份营销记录查询成功（不能证明设备已开启自动备份）")
 	} else {
-		parts = append(parts, fmt.Sprintf("相册备份状态不可用：code=%v %s", resp.Code, resp.MessageText()))
-		issues = append(issues, rewardResponseError("相册备份状态查询", resp, 407, 404, 604))
+		parts = append(parts, fmt.Sprintf("相册备份营销记录不可用：code=%v %s", resp.Code, resp.MessageText()))
+		issues = append(issues, rewardResponseError("相册备份营销记录查询", resp, 407, 404, 604))
 	}
 
 	statusRaw := accountTaskSetting("CAIYUN_ALBUM_BACKUP_STATUS", t.phone)

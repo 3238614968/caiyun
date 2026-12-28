@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	stderrors "errors"
 	"fmt"
 	"strings"
@@ -34,6 +35,13 @@ func selectCyclicAssistPeer(peers []tasks.MailPeer, targetID uint) *tasks.MailPe
 }
 
 func (r *TaskRunner) runMutualAssistTask() *TaskResult {
+	return r.runMutualAssistTaskContext(context.Background())
+}
+
+func (r *TaskRunner) runMutualAssistTaskContext(ctx context.Context) *TaskResult {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	started := time.Now()
 	peer := selectCyclicAssistPeer(r.mailPeers, r.account.ID)
 	if peer == nil {
@@ -92,6 +100,24 @@ func (r *TaskRunner) runMutualAssistTask() *TaskResult {
 	} else {
 		reports = append(reports, outcome)
 		pending = pending || !confirmed
+	}
+	inviteCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	for _, market := range []string{api.Annual26MarketName, api.PlayAISpecialMarketName} {
+		if err := inviteCtx.Err(); err != nil {
+			errors = append(errors, "年度活动互助已取消")
+			break
+		}
+		outcome, confirmed, err := r.assistActivity26(inviteCtx, helperAPI, market)
+		if err != nil {
+			errors = append(errors, "年度/限时活动助力未确认")
+			if stderrors.Is(err, api.ErrActivity26OutcomeUnknown) {
+				break
+			}
+		} else {
+			reports = append(reports, outcome)
+			pending = pending || !confirmed
+		}
 	}
 	if len(errors) > 0 {
 		return taskResultFromErr("mutual_assist", started, fmt.Errorf("%s；%s", strings.Join(reports, "；"), strings.Join(errors, "；")), "")
@@ -182,15 +208,22 @@ func (r *TaskRunner) assistMakeWish(helper *api.CaiyunAPI) (string, bool, error)
 	if err != nil {
 		return "", false, err
 	}
-	pending := false
-	for _, task := range tasks {
-		if task.TaskID == 1007 {
-			pending = !strings.EqualFold(task.TaskState, "FINISH")
+	var shareTask *api.MakeWishTask
+	for i := range tasks {
+		if tasks[i].TaskCode == "SHARE_ACTIVITY" && tasks[i].TaskID > 0 {
+			shareTask = &tasks[i]
 			break
 		}
 	}
-	if !pending {
-		return "许愿分享助力已完成或未下发", true, nil
+	if shareTask == nil {
+		return "许愿分享任务未下发，完成状态待确认", false, nil
+	}
+	if strings.EqualFold(shareTask.TaskState, "FINISH") {
+		return "许愿分享助力已完成", true, nil
+	}
+	if !strings.EqualFold(shareTask.TaskState, "WAIT") ||
+		(shareTask.ViewAvailability != "" && !strings.EqualFold(shareTask.ViewAvailability, "AVAILABLE")) {
+		return "许愿分享任务等待服务端开放", false, nil
 	}
 	code, err := r.api.MakeWishGenerateShareCode()
 	if err != nil {
@@ -213,7 +246,7 @@ func (r *TaskRunner) assistMakeWish(helper *api.CaiyunAPI) (string, bool, error)
 		return "许愿助力请求已接受，任务状态待复查", false, nil
 	}
 	for _, task := range updated {
-		if task.TaskID == 1007 && strings.EqualFold(task.TaskState, "FINISH") {
+		if task.TaskID == shareTask.TaskID && task.TaskCode == shareTask.TaskCode && strings.EqualFold(task.TaskState, "FINISH") {
 			return "许愿分享助力已完成", true, nil
 		}
 	}

@@ -16,6 +16,7 @@ import (
 var hiddenPrizeMarkets = []string{
 	"National_NewLoginGif", "NationalMailAppFreeSpace", "NationalMailH5FreeSpace",
 	"National_MailGiftNewUser", "National_MCloudDay", "National_OpenLuckybag",
+	"National_newLoginStorageGif",
 }
 
 // HiddenRewardsTask scans task and prize entries absent from the regular V3 table.
@@ -79,57 +80,10 @@ func (t *HiddenRewardsTask) Run() error {
 		issues = append(issues, rewardResponseError("邮箱短信通知领奖", reward, 602))
 	}
 
-	if resp, err := t.api.SpringGiftTasks(); err != nil {
-		issues = append(issues, fmt.Errorf("月度福袋任务: %w", err))
-	} else if responseCodeIs(resp, 0) {
-		registered := 0
-		alreadyRegistered := 0
-		for _, item := range responseArray(resp.Result) {
-			task, ok := item.(map[string]interface{})
-			if !ok || !toBool(task["needRegister"]) || toBool(task["complete"]) {
-				continue
-			}
-			t.pending = true
-			mark := fmt.Sprint(task["id"])
-			if mark == "<nil>" || mark == "" {
-				continue
-			}
-			result, registerErr := t.api.RegisterSpringGiftTask(mark)
-			if registerErr != nil {
-				issues = append(issues, fmt.Errorf("月度福袋任务%s登记: %w", mark, registerErr))
-			} else if responseCodeIs(result, 0) {
-				registered++
-			} else if responseCodeIs(result, 5006) && strings.Contains(result.MessageText(), "已存在该任务记录") {
-				alreadyRegistered++
-			} else {
-				issues = append(issues, rewardResponseError("月度福袋任务登记", result))
-			}
-		}
-		drew := 0
-		if count, countErr := t.api.SpringGiftLotteryCount(); countErr != nil {
-			issues = append(issues, fmt.Errorf("月度福袋抽奖次数: %w", countErr))
-		} else if responseCodeIs(count, 0) {
-			for i := 0; i < min(responseNumber(count.Result), 20); i++ {
-				result, drawErr := t.api.DrawSpringGift()
-				if drawErr != nil {
-					issues = append(issues, fmt.Errorf("月度福袋抽奖: %w", drawErr))
-					break
-				}
-				if !responseCodeIs(result, 0) {
-					if drawErr := rewardResponseError("月度福袋抽奖", result); !isNoLotteryChanceError(drawErr) {
-						issues = append(issues, drawErr)
-					}
-					break
-				}
-				drew++
-				time.Sleep(400 * time.Millisecond)
-			}
-		} else {
-			issues = append(issues, rewardResponseError("月度福袋抽奖次数", count))
-		}
-		parts = append(parts, fmt.Sprintf("月度福袋新登记%d项、此前已登记%d项、抽奖%d次（登记不等于任务完成）", registered, alreadyRegistered, drew))
-	} else {
-		issues = append(issues, rewardResponseError("月度福袋任务", resp, 602))
+	monthlyMessage, monthlyErr := t.runSpringGift()
+	parts = append(parts, monthlyMessage)
+	if monthlyErr != nil {
+		issues = append(issues, monthlyErr)
 	}
 
 	if resp, err := t.api.CloudPendingInfo(); err != nil {
@@ -203,6 +157,174 @@ func (t *HiddenRewardsTask) Run() error {
 		t.logger.Info(t.lastMessage)
 	}
 	return errors.Join(issues...)
+}
+
+type springGiftHomeState struct {
+	registered, completed, taskComplete, bagUsed bool
+	taskID                                       string
+	remainCount                                  int
+}
+
+// Missing action fields are unknown, not false/zero: never mutate from a partial home.
+func parseSpringGiftHome(resp *api.CaiyunResponse) (*springGiftHomeState, error) {
+	result, _ := resp.Result.(map[string]interface{})
+	checkin, _ := result["checkin"].(map[string]interface{})
+	task, _ := result["task"].(map[string]interface{})
+	lottery, _ := result["lottery"].(map[string]interface{})
+	bag, _ := result["bag"].(map[string]interface{})
+	registered, registeredOK := checkin["todayRegistered"].(bool)
+	completed, completedOK := checkin["todayCompleted"].(bool)
+	taskComplete, taskCompleteOK := task["complete"].(bool)
+	bagUsed, bagUsedOK := bag["used"].(bool)
+	taskID, _ := task["id"].(string)
+	remainCount, countErr := strconv.Atoi(fmt.Sprint(lottery["remainCount"]))
+	if !registeredOK || !completedOK || !taskCompleteOK || !bagUsedOK || strings.TrimSpace(taskID) == "" || countErr != nil || remainCount < 0 {
+		return nil, fmt.Errorf("月度福袋 home 缺少有效的 checkin/task/lottery/bag 状态，未执行后续操作")
+	}
+	return &springGiftHomeState{registered: registered, completed: completed, taskComplete: taskComplete, bagUsed: bagUsed, taskID: taskID, remainCount: remainCount}, nil
+}
+
+func (t *HiddenRewardsTask) runSpringGift() (string, error) {
+	restricted := errors.New("springgift activity restricted")
+	ended := errors.New("springgift activity ended")
+	var home *springGiftHomeState
+	var parts []string
+	registered, alreadyRegistered, drew := 0, 0, 0
+	finish := func(issues ...error) (string, error) {
+		var failures []error
+		for _, err := range issues {
+			switch err {
+			case nil:
+			case restricted:
+				t.pending = true
+				parts = append(parts, "活动资格受限（code=10010020），本次已停止月度福袋，待App确认")
+			case ended:
+				parts = append(parts, "月度福袋活动已结束")
+			default:
+				t.pending = true
+				failures = append(failures, err)
+			}
+		}
+		if home != nil {
+			if home.completed && home.taskComplete {
+				parts = append(parts, "今日任务已完成（home确认）")
+			} else {
+				t.pending = true
+				if home.taskID == "asset_check" {
+					parts = append(parts, "asset_check未确认完成，需本人照片实际上传（未自动上传；登记不等于完成）")
+				} else {
+					parts = append(parts, "今日任务需App确认，未执行未知任务协议")
+				}
+			}
+			if home.remainCount > 0 {
+				t.pending = true
+			}
+			parts = append(parts, fmt.Sprintf("剩余抽奖%d次（单次最多20次）", home.remainCount))
+			if !home.bagUsed {
+				parts = append(parts, "福袋未使用（仅盘点，不自动开袋）")
+			}
+		}
+		summary := fmt.Sprintf("月度福袋新登记%d项、此前已登记%d项、抽奖%d次（登记不等于任务完成）", registered, alreadyRegistered, drew)
+		return strings.Join(append([]string{summary}, parts...), "；"), errors.Join(failures...)
+	}
+	validate := func(operation string, resp *api.CaiyunResponse, err error) error {
+		if err != nil {
+			return fmt.Errorf("%s: %w", operation, err)
+		}
+		if responseCodeIs(resp, 10010020) {
+			return restricted
+		}
+		return rewardResponseError(operation, resp)
+	}
+	readHome := func() error {
+		home = nil // Do not report stale completion after a failed confirmation read.
+		resp, err := t.api.SpringGiftHome()
+		if err == nil && responseCodeIs(resp, 602) {
+			return ended
+		}
+		if err := validate("月度福袋首页", resp, err); err != nil {
+			return err
+		}
+		home, err = parseSpringGiftHome(resp)
+		return err
+	}
+	if err := readHome(); err != nil {
+		return finish(err)
+	}
+	if home.registered {
+		alreadyRegistered = 1
+	} else if !home.completed && home.taskID == "asset_check" {
+		resp, err := t.api.RegisterSpringGiftTask()
+		if err == nil && responseCodeIs(resp, 10010020) {
+			return finish(restricted)
+		}
+		duplicate := err == nil && responseCodeIs(resp, 5006) && strings.Contains(resp.MessageText(), "已存在该任务记录")
+		registerErr := validate("月度福袋登记", resp, err)
+		if duplicate {
+			registerErr = nil
+		}
+		confirmErr := readHome() // Even an uncertain write is checked once, never replayed.
+		if registerErr != nil || confirmErr != nil {
+			t.pending = true
+			parts = append(parts, "登记结果未确认，已停止且不重试")
+			return finish(registerErr, confirmErr)
+		}
+		if !home.registered {
+			t.pending = true
+			parts = append(parts, "登记结果未确认，已停止且不重试")
+			return finish()
+		}
+		if duplicate {
+			alreadyRegistered = 1
+		} else {
+			registered = 1
+		}
+	}
+
+	// Retain the existing earned-chance budget and pacing. Do not upload, buy
+	// chances or open bags, and never enlarge the budget using later home reads.
+	for i, limit := 0, min(home.remainCount, 20); i < limit && home.remainCount > 0; i++ {
+		before := home.remainCount
+		resp, err := t.api.DrawSpringGift()
+		if err == nil && responseCodeIs(resp, 10010020) {
+			return finish(restricted)
+		}
+		drawErr := validate("月度福袋抽奖", resp, err)
+		confirmErr := readHome()
+		if drawErr != nil {
+			if isNoLotteryChanceError(drawErr) {
+				parts = append(parts, "抽奖机会不足，已停止")
+				return finish(confirmErr)
+			}
+			t.pending = true
+			parts = append(parts, "抽奖结果未确认，已停止且不重试")
+			return finish(drawErr, confirmErr)
+		}
+		if confirmErr != nil {
+			t.pending = true
+			parts = append(parts, "抽奖结果未确认，已停止且不重试")
+			return finish(confirmErr)
+		}
+		if home.remainCount != before-1 {
+			t.pending = true
+			parts = append(parts, "抽奖次数变化未确认，已停止且不重试")
+			return finish()
+		}
+		drew++
+		time.Sleep(400 * time.Millisecond)
+	}
+	resp, err := t.api.SpringGiftPrizeList()
+	if err := validate("月度福袋奖品盘点", resp, err); err != nil {
+		return finish(err)
+	}
+	// The source does not specify record item fields or bag eligibility. Query a
+	// single bounded page without inferring prizes, claiming, or opening a bag.
+	resp, err = t.api.SpringGiftLotteryRecords(1, 20)
+	if err := validate("月度福袋抽奖记录", resp, err); err != nil {
+		return finish(err)
+	}
+	parts = append(parts, "奖品及抽奖记录已查询（记录第1页）")
+	return finish()
 }
 
 // Only explicit, endpoint-specific terminal codes can be treated as a skip.
