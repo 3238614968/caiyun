@@ -46,7 +46,7 @@ func TestHiddenPrizeEndedAtClaimIsSkippedButOtherErrorsRemainFailures(t *testing
 				switch req.URL.Path {
 				case "/market/signin/page/signTask":
 					return `{"code":0,"result":[{"id":1},{"id":2},{"id":3},{"id":4},{"id":5},{"id":6},{"id":7}]}`
-				case "/ycloud/openemailsms-service/openEmailsms/getTaskInfo", "/ycloud/simple/springgift/getTaskList", "/ycloud/fivenewcomer/upgradeGifts/getPrizeRecord":
+				case "/ycloud/openemailsms-service/openEmailsms/getTaskInfo", "/ycloud/simple/springgift/home", "/ycloud/fivenewcomer/upgradeGifts/getPrizeRecord":
 					return `{"code":602,"msg":"活动已结束"}`
 				case "/ycloud/signin/page/infoV3":
 					return `{"code":0,"result":{"toReceive":0,"receiveList":[]}}`

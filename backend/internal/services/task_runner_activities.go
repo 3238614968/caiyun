@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -98,6 +99,27 @@ func (r *TaskRunner) runFunAITask() *TaskResult {
 	task.SetAccountContext(phone, authToken)
 	err = task.Run()
 	result := activityTaskResult("fun_ai", startTime, err, task.Message(), "趣玩AI抽奖执行成功")
+	if err == nil && task.Pending() {
+		result.Status = "pending"
+	}
+	return result
+}
+
+// runAnnual26Task uses the new root-level services, not the expired poster flow.
+func (r *TaskRunner) runAnnual26Task() *TaskResult {
+	return r.runAnnual26TaskContext(context.Background())
+}
+
+func (r *TaskRunner) runAnnual26TaskContext(ctx context.Context) *TaskResult {
+	startTime := time.Now()
+	phone, _, err := r.activityAccountContext()
+	if err != nil {
+		return activityTaskResult("annual26", startTime, err, "", "")
+	}
+	task := coretasks.NewAnnual26Task(r.httpClient)
+	task.SetAccountPhone(phone)
+	err = task.RunContext(ctx)
+	result := activityTaskResult("annual26", startTime, err, task.Message(), "年度/限时活动状态已核对")
 	if err == nil && task.Pending() {
 		result.Status = "pending"
 	}

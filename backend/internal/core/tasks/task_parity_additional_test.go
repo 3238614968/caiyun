@@ -59,18 +59,20 @@ func TestCoc3AlreadySignedCodeStillRequiresTodayRecord(t *testing.T) {
 }
 
 func TestSpringGiftDuplicateRegistrationIsNotNewCompletion(t *testing.T) {
+	registrations := 0
 	job := taskStepTestJob(t, func(req *http.Request) string {
 		switch req.URL.Path {
 		case "/market/signin/page/signTask":
 			return `{"code":0,"result":[{"id":1},{"id":2},{"id":3},{"id":4},{"id":5},{"id":6},{"id":7}]}`
 		case "/ycloud/openemailsms-service/openEmailsms/getTaskInfo", "/ycloud/fivenewcomer/upgradeGifts/getPrizeRecord":
 			return `{"code":602,"msg":"活动已结束"}`
-		case "/ycloud/simple/springgift/getTaskList":
-			return `{"code":0,"result":[{"id":21,"needRegister":true,"complete":false}]}`
-		case "/ycloud/simple/springgift/registerTask":
+		case "/ycloud/simple/springgift/home":
+			return springGiftHomeFixture(registrations > 0, false, false, 0)
+		case "/ycloud/simple/springgift/task/register":
+			registrations++
 			return `{"code":"5006","msg":"已存在该任务记录"}`
-		case "/ycloud/simple/springgift/getLotteryCount":
-			return `{"code":0,"result":0}`
+		case "/ycloud/simple/springgift/prize/list", "/ycloud/simple/springgift/lottery/records":
+			return `{"code":0,"result":[]}`
 		case "/ycloud/signin/page/infoV3":
 			return `{"code":0,"result":{"toReceive":0,"receiveList":[]}}`
 		case "/ycloud/api/prize/query":

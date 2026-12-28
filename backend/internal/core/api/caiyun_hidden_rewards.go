@@ -3,7 +3,8 @@ package api
 import (
 	"fmt"
 	"net/url"
-	"strings"
+
+	corehttp "caiyun/internal/core/http"
 )
 
 // hiddenRewardRequest keeps each activity's account headers on the same client.
@@ -27,24 +28,39 @@ func (api *CaiyunAPI) ClaimOpenEmailSMSReward() (*CaiyunResponse, error) {
 	return api.hiddenRewardRequest("GET", MobileMarketURL+"/openemailsms-service/openEmailsms/reward", nil, api.signInMarketHeaders("newsign_139mail"))
 }
 
-func (api *CaiyunAPI) SpringGiftTasks() (*CaiyunResponse, error) {
-	return api.hiddenRewardRequest("GET", MobileMarketURL+"/simple/springgift/getTaskList", nil, nil)
+func (api *CaiyunAPI) SpringGiftHome() (*CaiyunResponse, error) {
+	return api.hiddenRewardRequest("GET", MobileMarketURL+"/simple/springgift/home", nil, nil)
 }
 
-func (api *CaiyunAPI) RegisterSpringGiftTask(mark string) (*CaiyunResponse, error) {
-	if strings.TrimSpace(mark) == "" {
-		return nil, fmt.Errorf("月度福袋任务标识为空")
-	}
-	headers := api.buildMarketHeaders(map[string]string{"Content-Type": "application/x-www-form-urlencoded;charset=UTF-8"}, "")
-	return api.hiddenRewardRequest("POST", MobileMarketURL+"/simple/springgift/registerTask", "mark="+url.QueryEscape(mark), headers)
+// Keep monthly writes single-shot, including redirects that could replay a POST.
+func (api *CaiyunAPI) springGiftMutation(action string, payload interface{}) (*CaiyunResponse, error) {
+	return api.marketJSONRequest("POST", MobileMarketURL+"/simple/springgift/"+action, payload, nil, corehttp.WithoutRetries(), corehttp.WithoutRedirects())
 }
 
-func (api *CaiyunAPI) SpringGiftLotteryCount() (*CaiyunResponse, error) {
-	return api.hiddenRewardRequest("GET", MobileMarketURL+"/simple/springgift/getLotteryCount", nil, nil)
+func (api *CaiyunAPI) RegisterSpringGiftTask() (*CaiyunResponse, error) {
+	return api.springGiftMutation("task/register", map[string]interface{}{})
 }
 
 func (api *CaiyunAPI) DrawSpringGift() (*CaiyunResponse, error) {
-	return api.hiddenRewardRequest("POST", MobileMarketURL+"/simple/springgift/lotteryPrize", map[string]bool{"isClient": true}, nil)
+	return api.springGiftMutation("lottery/draw", map[string]bool{"isClient": true})
+}
+
+// OpenSpringGiftBag is not part of the default hidden-rewards run: opening a bag
+// would add a new automatic reward action with no existing opt-in or eligibility contract.
+func (api *CaiyunAPI) OpenSpringGiftBag() (*CaiyunResponse, error) {
+	return api.springGiftMutation("bag/open", map[string]bool{"isClient": true})
+}
+
+func (api *CaiyunAPI) SpringGiftPrizeList() (*CaiyunResponse, error) {
+	return api.hiddenRewardRequest("GET", MobileMarketURL+"/simple/springgift/prize/list", nil, nil)
+}
+
+func (api *CaiyunAPI) SpringGiftLotteryRecords(pageNo, pageSize int) (*CaiyunResponse, error) {
+	if pageNo < 1 || pageSize < 1 {
+		return nil, fmt.Errorf("月度福袋抽奖记录分页参数必须为正数")
+	}
+	endpoint := fmt.Sprintf("%s/simple/springgift/lottery/records?pageNo=%d&pageSize=%d", MobileMarketURL, pageNo, pageSize)
+	return api.hiddenRewardRequest("GET", endpoint, nil, nil)
 }
 
 func (api *CaiyunAPI) UpgradeGiftPrizeRecord() (*CaiyunResponse, error) {
