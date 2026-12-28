@@ -21,6 +21,7 @@
 - [核心能力](#核心能力)
   - [活动任务与多账号](#活动任务与多账号)
   - [纯 HTTP 抢兑配置](#纯-http-抢兑配置)
+  - [如何更新与邀请任务](#如何更新与邀请任务)
 - [系统架构](#系统架构)
 - [技术栈](#技术栈)
 - [一键部署](#一键部署)
@@ -130,6 +131,40 @@ CAIYUN_EXCHANGE_SLIDE_SOLVER=builtin
 明确失败的任务可通过“立即抢兑”手动重试，重新取得执行权并重置本轮重试次数，历史统计保留；运行中、已完成或结果待确认时仍会拦截。冲突日志显示当前任务状态，避免把历史 GK 当作新请求失败。说明见 [抢兑问题排查](./backend/docs/EXCHANGE_UI_TROUBLESHOOTING.md)。
 
 抢兑统一提前 **1 分钟**预热：10:00 场次从 09:59:00 开始，16:00 从 15:59:00 开始，自定义时间同样适用。预热期间每 15 秒补查新增任务，Worker 在预热窗口内重启会立即补热；到点按日期、场次和任务 ID 去重派发，避免精确定时器与兜底重复执行。
+
+### 如何更新与邀请任务
+
+针对 [issue #3](https://github.com/3238614968/caiyun/issues/3) 的两个常见问题说明如下（早期“只替换 Go 文件”的做法已不适用于当前版本）：
+
+#### 如何更新？
+
+当前系统为前后端分离、API/Worker 独立进程与版本化 SQL 迁移架构，更新时**不要只替换单个 Go 文件或二进制**。标准顺序为：
+
+1. 备份 MySQL、Redis、私有 `.env`（含数据加密密钥）和当前版本制品。
+2. 校验新版本发布包或镜像版本（见[版本镜像与 Release 附件](#版本镜像与-release-附件)）。
+3. 使用新版本后端执行 `migrate` 与 `migrate --validate-only`（从 v1.1.2 升级包含迁移 026，也会同步新增任务定义并保留管理员原有启停设置）。
+4. 同步更新同一版本的 API、Worker 和前端静态资源；不要使用 `docker compose down -v`。
+5. 核对 `./caiyun-linux version`、`curl -sS http://127.0.0.1:8080/livez` 及任务运行日志。
+
+不同部署方式的完整步骤与回滚命令见：
+
+- Docker Compose / GHCR 镜像：[`deploy/UPGRADE_ROLLBACK.md`](./deploy/UPGRADE_ROLLBACK.md#3-docker-compose-升级) 与 [GHCR 镜像覆盖](./docker-compose.ghcr.yml)
+- Linux 单机（systemd）：`scripts/deploy-linux.sh` / `scripts/rollback-linux.sh`，详见 [`deploy/UPGRADE_ROLLBACK.md`](./deploy/UPGRADE_ROLLBACK.md#4-linux-单机升级)
+- Kubernetes：[`deploy/UPGRADE_ROLLBACK.md`](./deploy/UPGRADE_ROLLBACK.md#5-kubernetes-升级)
+- 源码构建与 Release 顺序：见下文[构建与发布](#构建与发布)和[发布说明](./docs/releases/v1.1.3.md)
+- Android Termux：见[Android Termux 部署](#android-termux-部署免-docker免-root)
+
+#### 可做邀请任务了吗？
+
+目前已有三项邀请/互助相关任务接入代码，但是否能线上完成取决于账号数量、配置和上游风控/资格限制：
+
+| 任务 | 默认状态 | 说明与边界 |
+| --- | --- | --- |
+| `invitefriends`（邀请好友看电影） | 默认启用并加入批次 | 按月最多 20 次分享上报，通过 `fxnrplus5` 奖励流水复查确认；待领云朵由领取任务统一处理 |
+| `mutual_assist`（多账号活动互助） | 默认启用并加入批次 | 仅在**同一网站用户名下的其他活跃账号**之间轮换助力（至少 2 个账号），覆盖许愿 `1007`、算力大作战 `7`、趣玩 AI `taskSign=1` 及欢乐透 `shareInvite`，最终以服务端状态和助力方资格为准 |
+| `red_invite`（红包邀请 `National_Invitingtask`） | 默认关闭、不加入批次 | 已接入额度查询、风控检查、生成邀请码和接受邀请接口，需管理员按需启用。作为被邀请方时必须按手机号配置 `CAIYUN_REDINVITE_CODE_<手机号>`（不回退全局环境变量）。若活动侧 `risk` 未放行或返回 `3008`/`3009`/`3010`（异常行为、30 天内登录过 App、风控闸门等），任务不会绕过风控，而是如实记录原因并标记为 `pending` |
+
+上述任务流程由单元测试与模拟 HTTP 响应验证；受上游风控、活动开放状态与账号资格约束，不保证线上一定能完成红包邀请或获得奖励。
 
 ## 系统架构
 

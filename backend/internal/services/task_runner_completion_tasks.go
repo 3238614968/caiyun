@@ -58,7 +58,11 @@ func (r *TaskRunner) runRedInviteTask() *TaskResult {
 	task := tasks.NewRedInviteTask(r.httpClient, r.logger)
 	task.SetAccountPhone(r.account.Phone)
 	err := task.Run()
-	return activityTaskResult("red_invite", startTime, err, task.Message(), "红包邀请任务执行完成")
+	result := activityTaskResult("red_invite", startTime, err, task.Message(), "红包邀请任务执行完成")
+	if err == nil && task.Pending() {
+		result.Status = "pending"
+	}
+	return result
 }
 
 // runUnloading1TTask 探测 1T 新礼活动状态。
