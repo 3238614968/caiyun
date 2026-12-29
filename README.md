@@ -14,7 +14,7 @@
 
 生产环境采用统一后端制品 `caiyun-linux`。API、Worker 和数据库迁移通过独立子命令运行，并作为不同进程部署，以确保职责隔离和发布过程可控。
 
-本文发布说明已于 **2026-12-29** 核对。**当前正式版仍为 v1.1.3，v1.1.4 正在准备，尚未发布。** v1.1.4 将纳入年度/限时非兑换任务、许愿与福袋适配、同用户新版邀请和状态确认修正；变更及边界见[更新日志](./CHANGELOG.md)与[v1.1.4 发布说明](./docs/releases/v1.1.4.md)。v1.1.3 已提供上游 13.4.3 抢兑兼容与纯 HTTP 设备模板初始化，系统发布号与上游客户端号不同。正式附件以 [Releases](https://github.com/3238614968/caiyun/releases) 为准，当前稳定版说明见 [v1.1.3](./docs/releases/v1.1.3.md)。已有账号的旧版加密凭据可选择兼容读取，具体设置见[旧版凭据兼容](#旧版凭据兼容)。
+本文发布说明已于 **2026-12-29** 核对。**v1.1.4 已作为 Latest 正式版发布**，包含年度/限时非兑换任务、许愿与福袋适配、同用户新版邀请和状态确认修正；变更、资源消耗及已知边界见[更新日志](./CHANGELOG.md)与[v1.1.4 发布说明](./docs/releases/v1.1.4.md)。[正式 Release](https://github.com/3238614968/caiyun/releases/tag/v1.1.4) 提供34个附件，前后端镜像指向同一发布提交 `9eae499`；发布不等于生产部署，不保证全部账号完成活动。v1.1.3 仍保留，上游抢兑客户端版本继续为13.4.3，与系统发布号不同。已有账号的旧版加密凭据可选择兼容读取，具体设置见[旧版凭据兼容](#旧版凭据兼容)。
 
 ## 目录
 
@@ -152,7 +152,7 @@ CAIYUN_EXCHANGE_SLIDE_SOLVER=builtin
 - Docker Compose / GHCR 镜像：[`deploy/UPGRADE_ROLLBACK.md`](./deploy/UPGRADE_ROLLBACK.md#3-docker-compose-升级) 与 [GHCR 镜像覆盖](./docker-compose.ghcr.yml)
 - Linux 单机（systemd）：`scripts/deploy-linux.sh` / `scripts/rollback-linux.sh`，详见 [`deploy/UPGRADE_ROLLBACK.md`](./deploy/UPGRADE_ROLLBACK.md#4-linux-单机升级)
 - Kubernetes：[`deploy/UPGRADE_ROLLBACK.md`](./deploy/UPGRADE_ROLLBACK.md#5-kubernetes-升级)
-- 源码构建与 Release 顺序：见下文[构建与发布](#构建与发布)和[发布说明](./docs/releases/v1.1.3.md)
+- 源码构建与 Release 顺序：见下文[构建与发布](#构建与发布)和[发布说明](./docs/releases/v1.1.4.md)
 - Android Termux：见[Android Termux 部署](#android-termux-部署免-docker免-root)
 
 #### 可做邀请任务了吗？
@@ -492,21 +492,23 @@ systemd、Kubernetes、制品打包和回滚流程参见 [`deploy/README.md`](./
 正式版附件从 [Releases](https://github.com/3238614968/caiyun/releases/latest) 获取，前后端版本镜像见 [GitHub Packages](https://github.com/3238614968/caiyun/packages)。当前发布目标为 **Linux AMD64**；Android/Termux 仍需使用上文的本机 CGO 构建方式。
 
 ```sh
-docker pull ghcr.io/3238614968/caiyun/caiyun-backend:v1.1.3
-docker pull ghcr.io/3238614968/caiyun/caiyun-frontend:v1.1.3
+docker pull ghcr.io/3238614968/caiyun/caiyun-backend:v1.1.4
+docker pull ghcr.io/3238614968/caiyun/caiyun-frontend:v1.1.4
 ```
 
 已有完整私有配置时，可使用 [GHCR 覆盖文件](./docker-compose.ghcr.yml)固定前后端版本，API、Worker、迁移和管理员初始化使用相同后端镜像：
 
 ```sh
 # 先校验配置并拉取版本镜像，不自动覆盖私有环境
-CAIYUN_IMAGE_TAG=v1.1.3 docker compose -f docker-compose.yml -f docker-compose.ghcr.yml config --quiet
-CAIYUN_IMAGE_TAG=v1.1.3 docker compose -f docker-compose.yml -f docker-compose.ghcr.yml pull
+CAIYUN_IMAGE_TAG=v1.1.4 docker compose -f docker-compose.yml -f docker-compose.ghcr.yml config --quiet
+CAIYUN_IMAGE_TAG=v1.1.4 docker compose -f docker-compose.yml -f docker-compose.ghcr.yml pull
 # 已备份且获得部署授权后再启动；如启用纯 HTTP，三个命令均追加纯 HTTP 覆盖文件
-CAIYUN_IMAGE_TAG=v1.1.3 docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d --no-build
+CAIYUN_IMAGE_TAG=v1.1.4 docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d --no-build
 ```
 
 启用纯 HTTP 时，在每次 Compose 命令中同时追加 `-f docker-compose.exchange-template.yml`，并提供真实模板的私有宿主机路径。优先固定版本或镜像 digest，不覆盖旧版本标签，也不依赖浮动 latest。
+
+注意：v1.1.4 标签及已签名 Release 附件保留发布快照，附件中的 GHCR 覆盖文件默认仍为 v1.1.3。使用附件升级时须在每条命令中显式提供上面的 `CAIYUN_IMAGE_TAG=v1.1.4`；源码默认值的后续同步不会改写原始附件。
 
 Release 提供统一后端、前端静态包、迁移/运维附件、Compose 覆盖文件、纯 HTTP 配置示例、升级指南、SBOM、SHA256SUMS 及签名。下载后先验证校验和与签名；私有模板和环境配置始终由部署者单独保管。从 v1.1.2 升级包含迁移 026，必须执行全部迁移与结构验证，不只替换二进制。
 
