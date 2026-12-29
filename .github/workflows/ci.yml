@@ -421,7 +421,7 @@ jobs:
   images:
     name: Docker build + Trivy scan
     runs-on: ubuntu-latest
-    needs: [backend, frontend]
+    needs: [backend, frontend, mariadb-compat, windows-release, compose-deploy, compose-e2e]
     permissions:
       contents: read
       packages: write
@@ -577,7 +577,7 @@ jobs:
   release:
     name: GitHub Release artifacts
     runs-on: ubuntu-latest
-    needs: [backend, frontend, images]
+    needs: [backend, frontend, images, mariadb-compat, windows-release, compose-deploy, compose-e2e]
     if: startsWith(github.ref, 'refs/tags/')
     permissions:
       contents: write
@@ -653,8 +653,20 @@ jobs:
           subject-path: release/${{ github.ref_name }}-linux-amd64/SHA256SUMS
           sbom-path: release/${{ github.ref_name }}-linux-amd64/caiyun-sbom-${{ github.ref_name }}.json
 
+      - name: Select versioned release notes
+        id: release-notes
+        shell: bash
+        run: |
+          notes="docs/releases/${GITHUB_REF_NAME}.md"
+          if [[ -f "$notes" ]]; then
+            printf 'path=%s\n' "$notes" >> "$GITHUB_OUTPUT"
+          else
+            printf 'path=\n' >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: release/${{ github.ref_name }}-linux-amd64/*
+          body_path: ${{ steps.release-notes.outputs.path }}
           generate_release_notes: true
