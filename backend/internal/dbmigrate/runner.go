@@ -24,8 +24,10 @@ var migrationFS embed.FS
 type schemaMigrationRecord struct {
 	Version     string `gorm:"primaryKey;size:64"`
 	Description string `gorm:"size:255;not null;default:''"`
-	// Checksum is the SHA-256 of the embedded migration file.  It prevents an
-	// already deployed migration from being silently changed in a later build.
+	// Checksum is the SHA-256 of the original applied migration file, including
+	// its raw line endings. Verified historical values are retained unchanged;
+	// they are not replaced with the checksum of a later compatible resource.
+	// This prevents silently accepting unrecognized changes in a later build.
 	// Empty values are only expected on installations created before checksum
 	// tracking was introduced and are backfilled once on the next successful
 	// migration run.
@@ -95,6 +97,9 @@ func RunEmbedded(ctx context.Context, db *gorm.DB, logger *log.Logger) error {
 		if record != nil {
 			if err := validateAppliedMigration(ctx, db, record, version, migrationDescription(name), checksum); err != nil {
 				return err
+			}
+			if record.Checksum != "" && record.Checksum != checksum {
+				logger.Printf("数据库迁移历史换行兼容: %s (applied=%s embedded=%s); 保留原始记录，不重复执行 SQL", version, record.Checksum, checksum)
 			}
 			continue
 		}
@@ -248,7 +253,7 @@ func validateAppliedMigration(ctx context.Context, db *gorm.DB, record *schemaMi
 		}
 		return nil
 	}
-	if record.Checksum != checksum {
+	if record.Checksum != checksum && !matchesVerifiedHistoricalChecksum(version, record.Checksum, checksum) {
 		return fmt.Errorf("migration %s checksum mismatch: applied=%s embedded=%s; do not modify an applied migration", version, record.Checksum, checksum)
 	}
 	return nil

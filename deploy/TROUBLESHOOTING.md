@@ -83,6 +83,12 @@ mysql -h DB_HOST -u DB_USER -p -e 'SELECT VERSION(); SHOW PROCESSLIST;'
 
 迁移 Job 失败时保留日志，不要绕过迁移直接启动新版本。
 
+### 第 013 项历史换行摘要不一致
+
+已取证的一种旧构建只在 `013_websocket_delivery` 最后一行使用 CRLF，当前原文使用 LF。源码中的定向兼容同时绑定迁移版本、已核实历史摘要和当前原文摘要；保留已应用记录，不重放 SQL，dirty 与未知内容仍报错。正式 v1.1.4 附件不含此修复，不要直接修改数据库摘要或覆盖已发布制品。
+
+证据、精确适用条件和发布前隔离验证要求见[历史迁移换行兼容说明](../backend/docs/MIGRATION_CHECKSUM_COMPATIBILITY.md)。`--validate-only` 仅做结构预检，不能代替迁移历史校验。
+
 ## 5. Redis 与队列故障
 
 ```bash
