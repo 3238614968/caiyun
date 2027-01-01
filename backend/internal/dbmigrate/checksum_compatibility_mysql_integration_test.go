@@ -98,8 +98,15 @@ func TestRunEmbeddedMySQLIntegrationPreservesHistoricalNewlineRecord(t *testing.
 		t.Fatal(err)
 	}
 	latest := after[len(after)-1]
-	if latest.Version != pendingVersion || latest.Dirty || latest.Checksum != migrationChecksum(pendingContent) || !db.Migrator().HasColumn("products", "restock_time") {
-		t.Fatalf("later migration did not complete normally: %+v", latest)
+	var restockTimeColumnCount int64
+	if err := db.Raw(
+		"SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?",
+		"products", "restock_time",
+	).Scan(&restockTimeColumnCount).Error; err != nil {
+		t.Fatalf("check later migration column: %v", err)
+	}
+	if latest.Version != pendingVersion || latest.Dirty || latest.Checksum != migrationChecksum(pendingContent) || restockTimeColumnCount != 1 {
+		t.Fatalf("later migration did not complete normally: record=%+v restock_time columns=%d", latest, restockTimeColumnCount)
 	}
 	if !strings.Contains(output.String(), "数据库迁移历史换行兼容: "+websocketDeliveryVersion) ||
 		strings.Contains(output.String(), "数据库迁移开始: "+websocketDeliveryVersion) {
